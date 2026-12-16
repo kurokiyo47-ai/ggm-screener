@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>ゴードン成長スクリーナー JP</title>
+  <!-- PWA / iOS Standalone App Meta -->
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/icon-180.png" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="GGMスクリーナー" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="format-detection" content="telephone=no" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <img src="/static/icons/icon-180.png" alt="GGM" class="brand-icon-img" />
+      <div class="brand-copy">
+        <h1 class="brand-title">ゴードン成長スクリーナー <span class="badge-jp">日本株</span></h1>
+        <p class="brand-sub">理論株価 × 営業利益 × 自己資本比率・配当性向・営業CF</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <div id="cacheStatusPill" class="status-pill status-sample">データ確認中...</div>
+      <button id="btnFetchLive" class="btn btn-primary desktop-only" title="未取得銘柄を待機時間付きで順次Yahoo Financeから取得・キャッシュ">
+        <span class="btn-icon">▶</span> スキャン開始 / 続きから
+      </button>
+      <button id="btnRefreshPassed" class="btn btn-secondary desktop-only" title="現在合格している銘柄のみ最新の株価・指標を再取得">
+        ↻ 合格銘柄を更新
+      </button>
+      <button id="btnExportCsv" class="btn btn-secondary desktop-only" title="表示中の条件でCSVダウンロード（Excel対応）">
+        ↓ CSV出力
+      </button>
+    </div>
+  </header>
+
+  <div id="fetchProgressBar" class="fetch-banner hidden">
+    <div class="fetch-banner-inner">
+      <div class="fetch-top-row">
+        <div class="fetch-text">
+          <strong id="fetchProgressTitle">Yahoo Financeからデータ取得中...</strong>
+          <span id="fetchProgressDetail">準備中</span>
+        </div>
+        <button id="btnStopFetch" class="btn btn-small btn-danger">■ 一時停止</button>
+      </div>
+      <div class="progress-track">
+        <div id="fetchProgressFill" class="progress-fill" style="width: 0%"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Backdrop for Mobile Filter Bottom Sheet -->
+  <div id="filterSheetBackdrop" class="drawer-backdrop hidden"></div>
+
+  <div class="layout">
+    <!-- Left Sidebar (Desktop) / Slide-up Bottom Sheet (Mobile <= 768px) -->
+    <aside id="filterSidebar" class="sidebar" aria-label="スクリーニング条件">
+      <div class="sheet-mobile-header">
+        <div class="sheet-grab-bar"></div>
+        <div class="sheet-title-row">
+          <h2>市場・抽出条件</h2>
+          <button id="btnCloseFilterSheet" class="btn-close" aria-label="閉じる">✕</button>
+        </div>
+      </div>
+
+      <div class="sidebar-scroll-inner">
+        <section class="panel">
+          <div class="panel-header">
+            <h2>1. 対象市場・銘柄ユニバース</h2>
+          </div>
+
+          <div class="jpx-box">
+            <div class="jpx-box-row">
+              <span class="jpx-title">JPX 東証全上場一覧</span>
+              <button id="btnSyncJpx" class="btn btn-small btn-primary">公式一覧を同期</button>
+            </div>
+            <div id="jpxStatusText" class="help-text">読み込み中...</div>
+          </div>
+
+          <div class="form-group">
+            <label for="presetSelect">対象市場 / 抽出対象</label>
+            <select id="presetSelect" class="select-input"></select>
+          </div>
+
+          <div class="form-group">
+            <label for="sectorSelect">33業種で絞込（スキャン対象にも適用）</label>
+            <select id="sectorSelect" class="select-input">
+              <option value="ALL">全業種</option>
+            </select>
+          </div>
+
+          <div id="coverageBox" class="coverage-box">
+            <div class="coverage-row">
+              <span id="coverageText">取得状況: -</span>
+              <span id="coveragePct" class="coverage-pct">0%</span>
+            </div>
+            <div class="coverage-track"><div id="coverageFill" class="coverage-fill" style="width:0%"></div></div>
+          </div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="includeWatchlist" checked />
+            <span>マイウォッチリストを合算する</span>
+          </label>
+
+          <div class="divider"></div>
+
+          <div class="form-group">
+            <label for="watchlistInput">任意銘柄を追加（証券コード）</label>
+            <div class="input-row">
+              <input
+                type="text"
+                id="watchlistInput"
+                class="text-input"
+                placeholder="例: 6758, 9984, 8001"
+              />
+              <button id="btnAddWatchlist" class="btn btn-small btn-primary">追加</button>
+            </div>
+            <p class="help-text">4桁コード（.T省略可）をカンマ・スペース区切りで複数追加できます。</p>
+          </div>
+          <div id="watchlistChips" class="chip-list"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h2>2. ゴードン成長モデル (DDM)</h2>
+            <button id="btnResetParams" class="btn-link">初期値</button>
+          </div>
+
+          <div class="formula-box">
+            <div class="formula-math">P* = D<sub>0</sub> × (1 + g) / (r − g)</div>
+            <div class="formula-note" id="formulaSummary">r = 7.00%, g上限 = 3.50%</div>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="discountRate">要求収益率 (割引率 r)</label>
+              <span class="slider-val" id="discountRateVal">7.00%</span>
+            </div>
+            <input type="range" id="discountRate" min="4.0" max="15.0" step="0.25" value="7.0" />
+            <div class="slider-ticks"><span>4% (緩め)</span><span>7% 標準</span><span>15% (厳格)</span></div>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="gCap">配当成長率 g 上限キャップ</label>
+              <span class="slider-val" id="gCapVal">3.50%</span>
+            </div>
+            <input type="range" id="gCap" min="0.0" max="8.0" step="0.25" value="3.5" />
+            <div class="slider-ticks"><span>0% 保守的</span><span>3.5% 標準</span><span>8% 強気</span></div>
+          </div>
+
+          <div class="form-group">
+            <label for="gYears">過去配当成長率 (CAGR) 集計期間</label>
+            <select id="gYears" class="select-input">
+              <option value="3">過去 3年間</option>
+              <option value="4">過去 4年間</option>
+              <option value="5" selected>過去 5年間（推奨）</option>
+            </select>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="minMos">最低割安度（安全余裕率）</label>
+              <span class="slider-val" id="minMosVal">15%</span>
+            </div>
+            <input type="range" id="minMos" min="-20" max="60" step="5" value="15" />
+            <div class="slider-ticks"><span>-20%</span><span>0% 理論値以下</span><span>60%</span></div>
+          </div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="excludeDividendCut" />
+            <span>直近で減配している銘柄を除外</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="clampNegativeG" />
+            <span>マイナス成長率を 0% 下限で計算</span>
+          </label>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h2>3. 営業利益クオリティ条件</h2>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="minOpMargin">最低営業利益率</label>
+              <span class="slider-val" id="minOpMarginVal">10.0%</span>
+            </div>
+            <input type="range" id="minOpMargin" min="0" max="30" step="1" value="10" />
+            <div class="slider-ticks"><span>0%</span><span>10% 優良</span><span>30% 超高収益</span></div>
+          </div>
+
+          <div class="form-group">
+            <div class="slider-header">
+              <label for="minOpIncome">最低営業利益額（億円）</label>
+              <span class="slider-val" id="minOpIncomeVal">100億円</span>
+            </div>
+            <input type="number" id="minOpIncome" class="text-input" min="0" max="50000" step="50" value="100" />
+          </div>
+
+          <div class="form-group">
+            <label for="minProfitYears">連続営業黒字年数</label>
+            <select id="minProfitYears" class="select-input">
+              <option value="1">直近 1期以上黒字</option>
+              <option value="2">2期連続以上黒字</option>
+              <option value="3" selected>3期連続以上黒字（推奨）</option>
+              <option value="4">4期連続黒字（取得全期）</option>
+            </select>
+          </div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="requireOpGrowth" />
+            <span>直近決算が営業増益の企業のみ</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="includeFinancials" checked />
+            <span>金融セクター（銀行・保険等）を含める</span>
+          </label>
+        </section>
+
+        <section class="panel panel-must">
+          <div class="panel-header">
+            <h2>4. 財務健全性・キャッシュフロー</h2>
+            <span class="must-badge">自己資本比率マスト</span>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="minEquityRatio">最低自己資本比率（必須）</label>
+              <span class="slider-val" id="minEquityRatioVal">40%</span>
+            </div>
+            <input type="range" id="minEquityRatio" min="0" max="80" step="5" value="40" />
+            <div class="slider-ticks"><span>0%</span><span>40% 安全基準</span><span>80% 超財務優良</span></div>
+          </div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="exemptFinancialsEquity" />
+            <span>金融セクターは自己資本比率条件を免除</span>
+          </label>
+
+          <div class="divider"></div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="enablePayoutLimit" checked />
+            <span>配当性向に上限を設ける（タコ足配当防止）</span>
+          </label>
+
+          <div class="slider-group" id="payoutSliderGroup">
+            <div class="slider-header">
+              <label for="maxPayoutRatio">上限配当性向</label>
+              <span class="slider-val" id="maxPayoutRatioVal">65%</span>
+            </div>
+            <input type="range" id="maxPayoutRatio" min="20" max="120" step="5" value="65" />
+            <div class="slider-ticks"><span>20%</span><span>65% 標準上限</span><span>120%</span></div>
+          </div>
+
+          <div class="divider"></div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="requirePositiveOcf" checked />
+            <span>営業キャッシュフローがプラスであること</span>
+          </label>
+
+          <div class="form-group" id="ocfYearsGroup">
+            <label for="minPositiveOcfYears">連続営業CFプラス年数</label>
+            <select id="minPositiveOcfYears" class="select-input">
+              <option value="1">直近 1期以上プラス</option>
+              <option value="2">2期連続以上プラス</option>
+              <option value="3" selected>3期連続以上プラス（推奨）</option>
+              <option value="4">4期連続プラス（取得全期）</option>
+            </select>
+          </div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="requireOcfGeOp" />
+            <span>営業CF ≧ 営業利益（現金創出力を重視）</span>
+          </label>
+        </section>
+
+        <section class="panel panel-muted">
+          <div class="panel-header">
+            <h2>5. 高速化・制限対策・キャッシュ</h2>
+          </div>
+          <div class="form-group">
+            <label for="concurrencySelect">並列取得数（共有レート制御付き）</label>
+            <select id="concurrencySelect" class="select-input">
+              <option value="1">1並列（超安全・逐次取得）</option>
+              <option value="2" selected>2並列（高速＆安全・推奨）</option>
+              <option value="3">3並列（最速・短時間スキャン）</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="delaySecSelect">リクエスト間隔（±20%ランダム揺らぎ）</label>
+            <select id="delaySecSelect" class="select-input">
+              <option value="0.6">0.6秒（高速）</option>
+              <option value="0.9" selected>0.9秒（標準・推奨）</option>
+              <option value="1.5">1.5秒（慎重）</option>
+              <option value="2.5">2.5秒（超低負荷）</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="batchLimitSelect">1回の最大取得件数（段階スキャン）</label>
+            <select id="batchLimitSelect" class="select-input">
+              <option value="50" selected>50銘柄ずつ（スマホ・クラウド推奨）</option>
+              <option value="100">100銘柄ずつ</option>
+              <option value="300">300銘柄ずつ</option>
+              <option value="0">未取得の全銘柄を一括スキャン</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="cacheTtlSelect">SQLiteキャッシュ有効期間</label>
+            <select id="cacheTtlSelect" class="select-input">
+              <option value="1">24時間</option>
+              <option value="3">3日間</option>
+              <option value="7" selected>7日間（推奨）</option>
+              <option value="30">30日間</option>
+            </select>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="forceRefreshCheck" />
+            <span>キャッシュ無視で強制再取得する</span>
+          </label>
+          <p class="help-text">※50銘柄ごとにクールダウン、429検知時は全ワーカー自動バックオフ待機します。1銘柄ごとにSQLite保存するため途中停止しても続きから再開できます。</p>
+        </section>
+      </div>
+
+      <div class="sheet-mobile-footer">
+        <button id="btnApplyFilterSheet" class="btn btn-primary btn-block">条件を適用して閉じる</button>
+      </div>
+    </aside>
+
+    <!-- Main Dashboard -->
+    <main class="main-content">
+      <!-- One-tap Quick Condition Presets -->
+      <section class="quick-preset-bar" aria-label="ワンタップ条件プリセット">
+        <span class="quick-preset-label">条件プリセット</span>
+        <div class="quick-preset-pills">
+          <button class="preset-pill active" data-preset-key="default">
+            <span class="pill-dot"></span>デフォルト
+          </button>
+          <button class="preset-pill" data-preset-key="ironclad">
+            <span class="pill-dot"></span>鉄壁高配当
+          </button>
+          <button class="preset-pill" data-preset-key="cashflow">
+            <span class="pill-dot"></span>キャッシュ創出力重視
+          </button>
+        </div>
+      </section>
+
+      <div id="sampleNoticeBanner" class="notice-banner hidden">
+        <div class="notice-copy">
+          <strong id="noticeTitle">実データをスキャンして割安優良株を抽出します。</strong>
+          <span id="noticeSub">「スキャン開始」を押すとYahoo Financeから最新財務データを段階取得し、SQLiteにキャッシュ保存します。</span>
+        </div>
+        <button id="btnBannerFetch" class="btn btn-small btn-primary">スキャン開始</button>
+      </div>
+
+      <!-- KPI Summary Cards -->
+      <section class="kpi-grid kpi-grid-5" id="kpiSection">
+        <div class="kpi-card kpi-accent">
+          <div class="kpi-label">抽出銘柄（合格）</div>
+          <div class="kpi-value" id="kpiPassed">-</div>
+          <div class="kpi-sub" id="kpiPassedSub">対象 - 銘柄中</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">平均割安度</div>
+          <div class="kpi-value" id="kpiAvgMos">-</div>
+          <div class="kpi-sub" id="kpiAvgMosSub">安全余裕率</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">平均営業利益率</div>
+          <div class="kpi-value" id="kpiAvgOpMargin">-</div>
+          <div class="kpi-sub">本業の稼ぐ力</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">平均自己資本比率</div>
+          <div class="kpi-value" id="kpiAvgEquity">-</div>
+          <div class="kpi-sub">財務安全性（マスト）</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">平均配当利回り</div>
+          <div class="kpi-value" id="kpiAvgYield">-</div>
+          <div class="kpi-sub" id="kpiAvgGSub">配当性向: - / g: -</div>
+        </div>
+      </section>
+
+      <!-- Interactive Charts Card -->
+      <section class="card chart-card">
+        <div class="card-header">
+          <div class="tab-group">
+            <button class="tab-btn active" data-chart-tab="scatter">割安度 × 営業利益率</button>
+            <button class="tab-btn" data-chart-tab="valuation">理論株価 vs 現在株価</button>
+          </div>
+          <div class="chart-legend" id="chartLegend">
+            <span class="legend-item"><span class="dot dot-pass"></span>合格</span>
+            <span class="legend-item"><span class="dot dot-val"></span>割安のみ</span>
+            <span class="legend-item"><span class="dot dot-op"></span>好財務のみ</span>
+            <span class="legend-item"><span class="dot dot-other"></span>対象外</span>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <div id="chartContainer" class="chart-container"></div>
+          <div id="chartTooltip" class="chart-tooltip hidden"></div>
+        </div>
+      </section>
+
+      <!-- Results Card (Desktop Table + Mobile Responsive Cards) -->
+      <section class="card table-card">
+        <div class="card-header table-controls">
+          <div class="tab-group">
+            <button class="tab-btn active" data-filter-tab="passed" id="tabPassed">合格のみ (0)</button>
+            <button class="tab-btn" data-filter-tab="all" id="tabAll">全取得済 (0)</button>
+            <button class="tab-btn" data-filter-tab="val_only" id="tabValOnly">割安のみ (0)</button>
+          </div>
+          <div class="table-right-controls">
+            <select id="mobileSortSelect" class="select-input mobile-only" aria-label="並び替え">
+              <option value="margin_of_safety:desc">並び順: 割安度が高い順</option>
+              <option value="score:desc">並び順: 総合スコア順</option>
+              <option value="equity_ratio:desc">並び順: 自己資本比率順</option>
+              <option value="dividend_yield:desc">並び順: 配当利回り順</option>
+              <option value="op_margin:desc">並び順: 営業利益率順</option>
+              <option value="ocf_oku:desc">並び順: 営業CFが大きい順</option>
+            </select>
+            <input type="text" id="searchInput" class="text-input search-input" placeholder="コード・銘柄名・業種で検索..." />
+          </div>
+        </div>
+
+        <!-- Skeleton Loading Screen -->
+        <div id="skeletonList" class="skeleton-wrap hidden" aria-hidden="true">
+          <div class="skeleton-card"><div class="sk-line sk-w40"></div><div class="sk-line sk-w85 sk-lg"></div><div class="sk-grid3"><div class="sk-box"></div><div class="sk-box"></div><div class="sk-box"></div></div></div>
+          <div class="skeleton-card"><div class="sk-line sk-w40"></div><div class="sk-line sk-w85 sk-lg"></div><div class="sk-grid3"><div class="sk-box"></div><div class="sk-box"></div><div class="sk-box"></div></div></div>
+          <div class="skeleton-card"><div class="sk-line sk-w40"></div><div class="sk-line sk-w85 sk-lg"></div><div class="sk-grid3"><div class="sk-box"></div><div class="sk-box"></div><div class="sk-box"></div></div></div>
+        </div>
+
+        <!-- Desktop Table (Hidden on <= 768px) -->
+        <div class="table-scroll desktop-table-wrap">
+          <table class="data-table" id="resultsTable">
+            <thead>
+              <tr>
+                <th data-sort="short_code">コード</th>
+                <th data-sort="name">銘柄名 / 業種</th>
+                <th class="num" data-sort="current_price">現在株価</th>
+                <th class="num" data-sort="intrinsic_price">理論株価 P*</th>
+                <th class="num" data-sort="margin_of_safety">割安度</th>
+                <th class="num" data-sort="upside_pct">上昇余地</th>
+                <th class="num" data-sort="dividend_yield">配当利回り</th>
+                <th data-sort="g_used" class="num">配当成長率 g</th>
+                <th class="num" data-sort="op_income_oku">営業利益</th>
+                <th class="num" data-sort="op_margin">営業利益率</th>
+                <th class="num" data-sort="equity_ratio">自己資本比率</th>
+                <th class="num" data-sort="payout_ratio">配当性向</th>
+                <th class="num" data-sort="ocf_oku">営業CF</th>
+                <th class="num" data-sort="score">スコア</th>
+                <th>判定 / 備考</th>
+              </tr>
+            </thead>
+            <tbody id="resultsTbody"></tbody>
+          </table>
+        </div>
+
+        <!-- Mobile Card List (Shown on <= 768px) -->
+        <div id="mobileCardList" class="mobile-card-list"></div>
+
+        <div id="loadMoreWrap" class="load-more-wrap hidden">
+          <button id="btnLoadMore" class="btn btn-small btn-primary">さらに表示</button>
+        </div>
+
+        <div id="emptyState" class="empty-state hidden">
+          <p id="emptyStateText">条件に一致する銘柄がありません。</p>
+          <button id="btnEmptyScan" class="btn btn-primary hidden">▶ 実データスキャンを開始</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Mobile Thumb-Reach Floating Bottom Action Bar (<= 768px) -->
+  <nav class="mobile-bottom-bar" aria-label="モバイル操作バー">
+    <button id="btnOpenFilterSheet" class="mob-bar-btn mob-bar-filter">
+      <span class="mob-icon">⚙</span>
+      <span>条件・市場</span>
+    </button>
+    <button id="btnMobileScan" class="mob-bar-btn mob-bar-primary">
+      <span class="mob-icon">▶</span>
+      <span id="mobileScanLabel">スキャン開始</span>
+    </button>
+    <button id="btnMobileRefreshPassed" class="mob-bar-btn">
+      <span class="mob-icon">↻</span>
+      <span>合格更新</span>
+    </button>
+    <button id="btnMobileCsv" class="mob-bar-btn">
+      <span class="mob-icon">↓</span>
+      <span>CSV</span>
+    </button>
+  </nav>
+
+  <!-- Stock Detail Drawer (Desktop Right Panel / Mobile Bottom Sheet) -->
+  <div id="drawerBackdrop" class="drawer-backdrop hidden"></div>
+  <aside id="detailDrawer" class="detail-drawer hidden" aria-hidden="true">
+    <div class="drawer-grab-wrap"><div class="sheet-grab-bar"></div></div>
+    <div class="drawer-header">
+      <div>
+        <div class="drawer-code-row">
+          <span id="drawerCode" class="code-badge">7203</span>
+          <span id="drawerSector" class="sector-pill">輸送用機器</span>
+          <span id="drawerSourceBadge" class="source-pill">LIVE</span>
+        </div>
+        <h2 id="drawerName" class="drawer-title">銘柄名</h2>
+      </div>
+      <button id="btnCloseDrawer" class="btn-close" aria-label="閉じる">✕</button>
+    </div>
+    <div id="drawerBody" class="drawer-body"></div>
+  </aside>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

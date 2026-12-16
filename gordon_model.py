@@ -1,0 +1,772 @@
+"""Gordon Growth Model (DDM), operating profit, and financial health screening engine."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
+
+from presets import FINANCIAL_SECTORS_EN, FINANCIAL_SECTORS_JP, PRESET_BY_CODE
+
+
+@dataclass
+class ScreeningParams:
+    """User-configurable parameters for Gordon Growth + Operating Profit + Financial Health screening."""
+
+    # Gordon Growth Model (DDM)
+    discount_rate: float = 0.07  # r (e.g., 7.0%)
+    g_cap: float = 0.035  # Upper cap for historical dividend CAGR (e.g., 3.5%)
+    g_years: int = 5  # Historical lookback window in years (3, 4, or 5)
+    min_spread: float = 0.005  # Minimum r - g spread (0.5%) to avoid divergence
+    min_margin_of_safety: float = 0.15  # Minimum (P* - P) / P* (e.g., 15%)
+    exclude_dividend_cut: bool = False  # Exclude stocks with negative latest YoY dividend change
+    clamp_negative_g_zero: bool = False  # Optional: floor negative g at 0% instead of using negative g
+
+    # Operating Profit Quality
+    min_operating_margin: float = 0.10  # Minimum operating margin (e.g., 10%)
+    min_operating_income_oku: float = 100.0  # Minimum latest operating income in 億円 (100M JPY)
+    min_profitable_years: int = 3  # Minimum consecutive profitable fiscal years
+    require_op_growth: bool = False  # Require positive latest YoY operating income growth
+    include_financials: bool = True  # Include banks/insurers (using pretax income fallback)
+
+    # Financial Health & Cash Flow (Equity Ratio is MUST by default)
+    min_equity_ratio: float = 0.40  # Minimum equity ratio (自己資本比率, default 40%)
+    exempt_financials_equity: bool = False  # Optional: exempt banks/insurers from equity ratio rule
+    enable_payout_limit: bool = True  # Enforce upper cap on payout ratio
+    max_payout_ratio: float = 0.65  # Maximum payout ratio (配当性向, default 65%)
+    require_positive_ocf: bool = True  # Require latest Operating Cash Flow > 0
+    min_positive_ocf_years: int = 3  # Minimum consecutive positive Operating CF years
+    require_ocf_ge_op: bool = False  # Optional: require Operating CF >= Operating Income
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "ScreeningParams":
+        def _f(key: str, default: float) -> float:
+            try:
+                val = data.get(key, default)
+                return float(val) if val is not None else default
+            except (TypeError, ValueError):
+                return default
+
+        def _i(key: str, default: int) -> int:
+            try:
+                val = data.get(key, default)
+                return int(val) if val is not None else default
+            except (TypeError, ValueError):
+                return default
+
+        def _b(key: str, default: bool) -> bool:
+            val = data.get(key, default)
+            if isinstance(val, bool):
+                return val
+            if isinstance(val, str):
+                return val.lower() in ("true", "1", "yes", "on")
+            return bool(val) if val is not None else default
+
+        return cls(
+            discount_rate=max(0.01, min(0.30, _f("discount_rate", 0.07))),
+            g_cap=max(0.0, min(0.15, _f("g_cap", 0.035))),
+            g_years=max(2, min(8, _i("g_years", 5))),
+            min_spread=max(0.0025, min(0.05, _f("min_spread", 0.005))),
+            min_margin_of_safety=max(-1.0, min(0.95, _f("min_margin_of_safety", 0.15))),
+            exclude_dividend_cut=_b("exclude_dividend_cut", False),
+            clamp_negative_g_zero=_b("clamp_negative_g_zero", False),
+            min_operating_margin=max(0.0, min(0.80, _f("min_operating_margin", 0.10))),
+            min_operating_income_oku=max(0.0, _f("min_operating_income_oku", 100.0)),
+            min_profitable_years=max(1, min(5, _i("min_profitable_years", 3))),
+            require_op_growth=_b("require_op_growth", False),
+            include_financials=_b("include_financials", True),
+            min_equity_ratio=max(0.0, min(0.95, _f("min_equity_ratio", 0.40))),
+            exempt_financials_equity=_b("exempt_financials_equity", False),
+            enable_payout_limit=_b("enable_payout_limit", True),
+            max_payout_ratio=max(0.10, min(2.00, _f("max_payout_ratio", 0.65))),
+            require_positive_ocf=_b("require_positive_ocf", True),
+            min_positive_ocf_years=max(1, min(5, _i("min_positive_ocf_years", 3))),
+            require_ocf_ge_op=_b("require_ocf_ge_op", False),
+        )
+
+
+def compute_annual_dividends_from_events(
+    events: List[Dict[str, Any]],
+    current_year: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Aggregate dividend payment events [{date: 'YYYY-MM-DD', amount: float}] into completed annual sums.
+
+    Avoids partial-year distortion for the current calendar year by dropping the current year
+    if its payment count is below the typical annual payment frequency.
+    """
+    if not events:
+        return []
+
+    by_year: Dict[int, List[float]] = {}
+    for ev in events:
+        date_str = str(ev.get("date", ""))
+        amt = ev.get("amount")
+        if len(date_str) < 4 or amt is None:
+            continue
+        try:
+            year = int(date_str[:4])
+            val = float(amt)
+        except (TypeError, ValueError):
+            continue
+        if val <= 0 or math.isnan(val) or math.isinf(val):
+            continue
+        by_year.setdefault(year, []).append(val)
+
+    if not by_year:
+        return []
+
+    sorted_years = sorted(by_year.keys())
+    ref_years = sorted_years[:-1] if len(sorted_years) >= 3 else sorted_years
+    counts = sorted(len(by_year[y]) for y in ref_years)
+    median_count = counts[len(counts) // 2] if counts else 1
+
+    latest_year = sorted_years[-1]
+    result: List[Dict[str, Any]] = []
+    for y in sorted_years:
+        payments = by_year[y]
+        if current_year is not None and y >= current_year and len(payments) < median_count:
+            continue
+        if current_year is None and y == latest_year and median_count >= 2 and len(payments) < median_count:
+            continue
+        result.append(
+            {
+                "year": y,
+                "amount": round(sum(payments), 4),
+                "payments": len(payments),
+            }
+        )
+    return result
+
+
+def compute_dividend_metrics(
+    annual_dividends: List[Dict[str, Any]],
+    lookback_years: int = 5,
+) -> Dict[str, Any]:
+    """Compute historical dividend CAGR, YoY change, and stability metrics from completed annual dividends."""
+    clean = [
+        {"year": int(d["year"]), "amount": float(d["amount"])}
+        for d in annual_dividends
+        if d.get("amount") is not None and float(d["amount"]) > 0
+    ]
+    clean.sort(key=lambda x: x["year"])
+
+    if not clean:
+        return {
+            "g_raw": None,
+            "cagr_span_years": 0,
+            "cagr_start_year": None,
+            "cagr_end_year": None,
+            "latest_annual_div": None,
+            "latest_div_yoy": None,
+            "dividend_cut": False,
+            "consecutive_non_cut_years": 0,
+        }
+
+    latest = clean[-1]
+    latest_yoy: Optional[float] = None
+    dividend_cut = False
+    if len(clean) >= 2 and clean[-2]["amount"] > 0:
+        latest_yoy = (latest["amount"] - clean[-2]["amount"]) / clean[-2]["amount"]
+        dividend_cut = latest_yoy < -0.01
+
+    non_cut = 1
+    for i in range(len(clean) - 1, 0, -1):
+        if clean[i]["amount"] >= clean[i - 1]["amount"] * 0.99:
+            non_cut += 1
+        else:
+            break
+
+    target_start_year = latest["year"] - lookback_years
+    candidates = [d for d in clean[:-1] if d["year"] >= target_start_year]
+    if candidates:
+        start = candidates[0]
+    elif len(clean) >= 2:
+        start = clean[0]
+    else:
+        start = None
+
+    g_raw: Optional[float] = None
+    span = 0
+    if start is not None and start["amount"] > 0:
+        span = latest["year"] - start["year"]
+        if span >= 1:
+            g_raw = (latest["amount"] / start["amount"]) ** (1.0 / span) - 1.0
+
+    return {
+        "g_raw": g_raw,
+        "cagr_span_years": span,
+        "cagr_start_year": start["year"] if start else None,
+        "cagr_end_year": latest["year"],
+        "latest_annual_div": latest["amount"],
+        "latest_div_yoy": latest_yoy,
+        "dividend_cut": dividend_cut,
+        "consecutive_non_cut_years": non_cut,
+    }
+
+
+def compute_operating_profit_metrics(
+    financial_history: List[Dict[str, Any]],
+    fallback_margin: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Compute operating income quality metrics from annual financial history."""
+    valid = [
+        row
+        for row in financial_history
+        if row.get("operating_income") is not None
+        and not math.isnan(float(row["operating_income"]))
+    ]
+    valid.sort(key=lambda x: str(x["year"]))
+
+    if not valid:
+        return {
+            "latest_op_income_jpy": None,
+            "latest_op_income_oku": None,
+            "latest_revenue_oku": None,
+            "latest_op_margin": fallback_margin,
+            "avg_op_margin": fallback_margin,
+            "consecutive_profitable_years": 0,
+            "total_financial_years": 0,
+            "op_yoy_growth": None,
+            "op_cagr": None,
+            "metric_label": "営業利益",
+        }
+
+    latest = valid[-1]
+    latest_op = float(latest["operating_income"])
+    latest_rev = float(latest["revenue"]) if latest.get("revenue") else None
+    metric_label = str(latest.get("metric_label") or "営業利益")
+
+    latest_margin: Optional[float] = None
+    if latest_rev and latest_rev > 0:
+        latest_margin = latest_op / latest_rev
+    elif fallback_margin is not None:
+        latest_margin = fallback_margin
+
+    margins: List[float] = []
+    for row in valid:
+        rev = row.get("revenue")
+        op = row.get("operating_income")
+        if rev and float(rev) > 0 and op is not None:
+            margins.append(float(op) / float(rev))
+    avg_margin = sum(margins) / len(margins) if margins else latest_margin
+
+    consec_profit = 0
+    for row in reversed(valid):
+        if float(row["operating_income"]) > 0:
+            consec_profit += 1
+        else:
+            break
+
+    op_yoy: Optional[float] = None
+    if len(valid) >= 2:
+        prev_op = float(valid[-2]["operating_income"])
+        if prev_op > 0:
+            op_yoy = (latest_op - prev_op) / prev_op
+
+    op_cagr: Optional[float] = None
+    if len(valid) >= 2:
+        first_op = float(valid[0]["operating_income"])
+        periods = len(valid) - 1
+        if first_op > 0 and latest_op > 0 and periods >= 1:
+            op_cagr = (latest_op / first_op) ** (1.0 / periods) - 1.0
+
+    return {
+        "latest_op_income_jpy": latest_op,
+        "latest_op_income_oku": latest_op / 1e8,
+        "latest_revenue_oku": (latest_rev / 1e8) if latest_rev is not None else None,
+        "latest_op_margin": latest_margin,
+        "avg_op_margin": avg_margin,
+        "consecutive_profitable_years": consec_profit,
+        "total_financial_years": len(valid),
+        "op_yoy_growth": op_yoy,
+        "op_cagr": op_cagr,
+        "metric_label": metric_label,
+    }
+
+
+def compute_cashflow_metrics(
+    cashflow_history: List[Dict[str, Any]],
+    latest_op_income_jpy: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Compute Operating Cash Flow and Free Cash Flow quality metrics."""
+    valid = [
+        row
+        for row in cashflow_history
+        if row.get("operating_cf") is not None
+        and not math.isnan(float(row["operating_cf"]))
+    ]
+    valid.sort(key=lambda x: str(x["year"]))
+
+    if not valid:
+        return {
+            "latest_ocf_jpy": None,
+            "latest_ocf_oku": None,
+            "latest_fcf_oku": None,
+            "consecutive_positive_ocf_years": 0,
+            "total_ocf_years": 0,
+            "ocf_to_op_ratio": None,
+        }
+
+    latest = valid[-1]
+    latest_ocf = float(latest["operating_cf"])
+    latest_fcf = float(latest["free_cf"]) if latest.get("free_cf") is not None else None
+
+    consec_pos = 0
+    for row in reversed(valid):
+        if float(row["operating_cf"]) > 0:
+            consec_pos += 1
+        else:
+            break
+
+    ocf_to_op: Optional[float] = None
+    if latest_op_income_jpy and latest_op_income_jpy > 0:
+        ocf_to_op = latest_ocf / latest_op_income_jpy
+
+    return {
+        "latest_ocf_jpy": latest_ocf,
+        "latest_ocf_oku": latest_ocf / 1e8,
+        "latest_fcf_oku": (latest_fcf / 1e8) if latest_fcf is not None else None,
+        "consecutive_positive_ocf_years": consec_pos,
+        "total_ocf_years": len(valid),
+        "ocf_to_op_ratio": ocf_to_op,
+    }
+
+
+def compute_equity_metrics(
+    balance_history: List[Dict[str, Any]],
+    fallback_equity_ratio: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Extract latest equity ratio, equity amount, and total assets from annual balance sheet history."""
+    valid = [
+        row
+        for row in balance_history
+        if row.get("stockholders_equity") is not None
+        and row.get("total_assets") is not None
+        and float(row["total_assets"]) > 0
+    ]
+    valid.sort(key=lambda x: str(x["year"]))
+
+    if not valid:
+        return {
+            "equity_ratio": fallback_equity_ratio,
+            "equity_oku": None,
+            "total_assets_oku": None,
+            "equity_ratio_yoy_diff": None,
+        }
+
+    latest = valid[-1]
+    eq = float(latest["stockholders_equity"])
+    assets = float(latest["total_assets"])
+    ratio = eq / assets
+
+    yoy_diff: Optional[float] = None
+    if len(valid) >= 2:
+        prev = valid[-2]
+        prev_ratio = float(prev["stockholders_equity"]) / float(prev["total_assets"])
+        yoy_diff = ratio - prev_ratio
+
+    return {
+        "equity_ratio": ratio,
+        "equity_oku": eq / 1e8,
+        "total_assets_oku": assets / 1e8,
+        "equity_ratio_yoy_diff": yoy_diff,
+    }
+
+
+def build_sensitivity_matrix(
+    d0: Optional[float],
+    base_r: float,
+    base_g: Optional[float],
+    current_price: Optional[float],
+    min_spread: float = 0.005,
+) -> Dict[str, Any]:
+    """Generate a 5x5 sensitivity matrix of Gordon intrinsic prices across r and g."""
+    if not d0 or d0 <= 0 or base_g is None:
+        return {"r_values": [], "g_values": [], "rows": []}
+
+    r_offsets = [-0.015, -0.0075, 0.0, 0.0075, 0.015]
+    g_offsets = [-0.015, -0.0075, 0.0, 0.0075, 0.015]
+
+    r_values = [round(max(0.02, base_r + dr), 4) for dr in r_offsets]
+    g_values = [round(base_g + dg, 4) for dg in g_offsets]
+
+    rows = []
+    for r in r_values:
+        cells = []
+        for g in g_values:
+            if r - g < min_spread:
+                cells.append({"price": None, "mos": None})
+            else:
+                p_star = d0 * (1.0 + g) / (r - g)
+                mos = (p_star - current_price) / p_star if (current_price and p_star > 0) else None
+                cells.append({"price": round(p_star, 1), "mos": round(mos, 4) if mos is not None else None})
+        rows.append({"r": r, "cells": cells})
+
+    return {"r_values": r_values, "g_values": g_values, "rows": rows}
+
+
+def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, Any]:
+    """Evaluate a single raw stock record using Gordon Growth + Operating Profit + Financial Health criteria."""
+    code = stock["code"]
+    preset_meta = PRESET_BY_CODE.get(code, {})
+    name = stock.get("name") or preset_meta.get("name") or code
+    sector = stock.get("sector") or preset_meta.get("sector") or "その他"
+    sector_en = stock.get("sector_en") or ""
+    is_financial = (
+        sector in FINANCIAL_SECTORS_JP
+        or sector_en in FINANCIAL_SECTORS_EN
+        or bool(stock.get("is_financial_sector"))
+    )
+
+    price = stock.get("current_price")
+    price = float(price) if price is not None and float(price) > 0 else None
+
+    annual_divs = stock.get("annual_dividends") or []
+    div_metrics = compute_dividend_metrics(annual_divs, lookback_years=params.g_years)
+
+    # Select D0 (current annual dividend per share)
+    forward_div = stock.get("dividend_rate")
+    latest_hist_div = div_metrics["latest_annual_div"]
+    d0: Optional[float] = None
+    d0_source = "実績年間配当"
+    if forward_div is not None and float(forward_div) > 0:
+        f_div = float(forward_div)
+        if latest_hist_div and latest_hist_div > 0:
+            ratio = f_div / latest_hist_div
+            if 0.25 <= ratio <= 4.0:
+                d0 = f_div
+                d0_source = "予想/直近年間配当"
+            else:
+                d0 = latest_hist_div
+        else:
+            d0 = f_div
+            d0_source = "予想/直近年間配当"
+    elif latest_hist_div and latest_hist_div > 0:
+        d0 = latest_hist_div
+
+    # Historical dividend CAGR with upper cap
+    g_raw = div_metrics["g_raw"]
+    g_used: Optional[float] = None
+    g_capped = False
+    g_cap_reason: Optional[str] = None
+
+    if g_raw is not None:
+        g_candidate = g_raw
+        if params.clamp_negative_g_zero and g_candidate < 0:
+            g_candidate = 0.0
+            g_cap_reason = "マイナス成長を0%補正"
+        max_allowed_g = min(params.g_cap, params.discount_rate - params.min_spread)
+        if g_candidate > max_allowed_g:
+            g_used = max_allowed_g
+            g_capped = True
+            if params.g_cap <= params.discount_rate - params.min_spread:
+                g_cap_reason = f"上限キャップ({params.g_cap * 100:.1f}%)適用"
+            else:
+                g_cap_reason = f"r-g下限({params.min_spread * 100:.1f}%)適用"
+        else:
+            g_used = g_candidate
+
+    # Gordon Growth Model valuation
+    intrinsic_price: Optional[float] = None
+    margin_of_safety: Optional[float] = None
+    upside_pct: Optional[float] = None
+    dividend_yield: Optional[float] = None
+    implied_g: Optional[float] = None
+
+    if price and d0:
+        dividend_yield = d0 / price
+        implied_g = (params.discount_rate * price - d0) / (price + d0)
+
+    if d0 and d0 > 0 and g_used is not None and (params.discount_rate - g_used) >= params.min_spread:
+        intrinsic_price = d0 * (1.0 + g_used) / (params.discount_rate - g_used)
+        if price and intrinsic_price > 0:
+            margin_of_safety = (intrinsic_price - price) / intrinsic_price
+            upside_pct = (intrinsic_price - price) / price
+
+    # Operating profit metrics
+    fin_history = stock.get("financial_history") or []
+    op_metrics = compute_operating_profit_metrics(
+        fin_history,
+        fallback_margin=stock.get("operating_margin_info"),
+    )
+
+    # Financial Health: Equity Ratio, Payout Ratio, Operating Cash Flow
+    balance_history = stock.get("balance_history") or []
+    eq_metrics = compute_equity_metrics(
+        balance_history,
+        fallback_equity_ratio=stock.get("equity_ratio"),
+    )
+    equity_ratio = eq_metrics["equity_ratio"]
+
+    # Payout ratio (prefer explicit payout_ratio, fallback to d0 / eps)
+    payout_ratio: Optional[float] = None
+    raw_payout = stock.get("payout_ratio")
+    eps = stock.get("eps")
+    if raw_payout is not None:
+        try:
+            pr = float(raw_payout)
+            if not math.isnan(pr) and not math.isinf(pr) and pr >= 0:
+                payout_ratio = pr
+        except (TypeError, ValueError):
+            pass
+    if payout_ratio is None and d0 and eps and float(eps) > 0:
+        payout_ratio = d0 / float(eps)
+
+    cf_history = stock.get("cashflow_history") or []
+    cf_metrics = compute_cashflow_metrics(
+        cf_history,
+        latest_op_income_jpy=op_metrics["latest_op_income_jpy"],
+    )
+
+    # Screening checks with explicit fail reasons
+    valuation_fails: List[str] = []
+    op_fails: List[str] = []
+    health_fails: List[str] = []
+    other_fails: List[str] = []
+
+    if not params.include_financials and is_financial:
+        other_fails.append("金融セクター除外設定")
+
+    # 1) Valuation (GGM)
+    if price is None:
+        valuation_fails.append("株価データなし")
+    if d0 is None or d0 <= 0:
+        valuation_fails.append("無配または配当データなし")
+    if g_used is None:
+        valuation_fails.append("過去配当実績不足でg算出不可")
+    elif intrinsic_price is None:
+        valuation_fails.append("r <= g のため理論株価算出不可")
+    elif margin_of_safety is None or margin_of_safety < params.min_margin_of_safety:
+        req = params.min_margin_of_safety * 100
+        cur = margin_of_safety * 100 if margin_of_safety is not None else -999
+        valuation_fails.append(f"割安度不足({cur:.1f}% < {req:.0f}%)")
+
+    if params.exclude_dividend_cut and div_metrics["dividend_cut"]:
+        valuation_fails.append("直近減配あり")
+
+    # 2) Operating Profit Quality
+    op_margin = op_metrics["latest_op_margin"]
+    op_oku = op_metrics["latest_op_income_oku"]
+    consec_years = op_metrics["consecutive_profitable_years"]
+    op_yoy = op_metrics["op_yoy_growth"]
+
+    if op_oku is None:
+        op_fails.append("営業利益データなし")
+    elif op_oku < params.min_operating_income_oku:
+        op_fails.append(f"営業利益額不足({op_oku:,.0f}億円 < {params.min_operating_income_oku:,.0f}億円)")
+
+    if op_margin is None:
+        op_fails.append("営業利益率データなし")
+    elif op_margin < params.min_operating_margin:
+        op_fails.append(
+            f"営業利益率不足({op_margin * 100:.1f}% < {params.min_operating_margin * 100:.1f}%)"
+        )
+
+    if consec_years < params.min_profitable_years:
+        op_fails.append(f"連続営業黒字不足({consec_years}期 < {params.min_profitable_years}期)")
+
+    if params.require_op_growth:
+        if op_yoy is None or op_yoy <= 0:
+            op_fails.append("直近営業増益でない")
+
+    # 3) Financial Health & Cash Flow (Equity Ratio MUST, Payout Ratio, Operating CF)
+    equity_exempted = params.exempt_financials_equity and is_financial
+    if params.min_equity_ratio > 0 and not equity_exempted:
+        if equity_ratio is None:
+            health_fails.append("自己資本比率データなし")
+        elif equity_ratio < params.min_equity_ratio:
+            health_fails.append(
+                f"自己資本比率不足({equity_ratio * 100:.1f}% < {params.min_equity_ratio * 100:.0f}%)"
+            )
+
+    if params.enable_payout_limit:
+        if payout_ratio is None:
+            health_fails.append("配当性向データなし")
+        elif payout_ratio > params.max_payout_ratio:
+            health_fails.append(
+                f"配当性向過大({payout_ratio * 100:.1f}% > {params.max_payout_ratio * 100:.0f}%)"
+            )
+
+    latest_ocf_oku = cf_metrics["latest_ocf_oku"]
+    consec_ocf = cf_metrics["consecutive_positive_ocf_years"]
+    if params.require_positive_ocf:
+        if latest_ocf_oku is None:
+            health_fails.append("営業CFデータなし")
+        elif latest_ocf_oku <= 0:
+            health_fails.append(f"直近営業CFマイナス({latest_ocf_oku:,.0f}億円)")
+        elif consec_ocf < params.min_positive_ocf_years:
+            health_fails.append(f"連続営業CF黒字不足({consec_ocf}期 < {params.min_positive_ocf_years}期)")
+
+    if params.require_ocf_ge_op:
+        ratio_cf_op = cf_metrics["ocf_to_op_ratio"]
+        if ratio_cf_op is None or ratio_cf_op < 1.0:
+            cur_r = f"{ratio_cf_op:.2f}倍" if ratio_cf_op is not None else "算出不可"
+            health_fails.append(f"営業CF < 営業利益({cur_r})")
+
+    passes_valuation = len(valuation_fails) == 0
+    passes_op = len(op_fails) == 0
+    passes_health = len(health_fails) == 0
+    passes_all = passes_valuation and passes_op and passes_health and len(other_fails) == 0
+    fail_reasons = other_fails + health_fails + valuation_fails + op_fails
+
+    # Composite attractiveness score (0 - 100)
+    # Valuation 35 pts + Operating Profit 25 pts + Equity Ratio 18 pts + OCF 12 pts + Dividend Health 10 pts
+    score = 0.0
+    if margin_of_safety is not None:
+        score += max(0.0, min(35.0, (margin_of_safety / 0.40) * 35.0))
+    if op_margin is not None:
+        score += max(0.0, min(17.0, (op_margin / 0.25) * 17.0))
+    score += min(8.0, consec_years * 2.0)
+    if equity_ratio is not None:
+        # 40% -> 12 pts, 60%+ -> 18 pts
+        score += max(0.0, min(18.0, (equity_ratio / 0.60) * 18.0))
+    if latest_ocf_oku is not None and latest_ocf_oku > 0:
+        score += min(9.0, consec_ocf * 2.25)
+        if cf_metrics["ocf_to_op_ratio"] is not None and cf_metrics["ocf_to_op_ratio"] >= 1.0:
+            score += 3.0
+    if d0 and d0 > 0:
+        score += min(6.0, div_metrics["consecutive_non_cut_years"] * 1.2)
+        if payout_ratio is not None and 0 < payout_ratio <= 0.60:
+            score += 4.0
+        if div_metrics["dividend_cut"]:
+            score = max(0.0, score - 6.0)
+
+    sensitivity = build_sensitivity_matrix(
+        d0=d0,
+        base_r=params.discount_rate,
+        base_g=g_used,
+        current_price=price,
+        min_spread=params.min_spread,
+    )
+
+    return {
+        "code": code,
+        "short_code": code.replace(".T", ""),
+        "name": name,
+        "sector": sector,
+        "is_financial": is_financial,
+        "data_source": stock.get("data_source", "sample"),
+        "fetched_at": stock.get("fetched_at"),
+        "current_price": round(price, 1) if price is not None else None,
+        "market_cap_oku": round(float(stock["market_cap"]) / 1e8, 0)
+        if stock.get("market_cap")
+        else None,
+        "per": round(float(stock["per"]), 2) if stock.get("per") else None,
+        "pbr": round(float(stock["pbr"]), 2) if stock.get("pbr") else None,
+        "roe": round(float(stock["roe"]), 4) if stock.get("roe") is not None else None,
+        "eps": round(float(eps), 2) if eps is not None else None,
+        # Gordon Growth outputs
+        "d0": round(d0, 2) if d0 is not None else None,
+        "d0_source": d0_source,
+        "dividend_yield": round(dividend_yield, 4) if dividend_yield is not None else None,
+        "g_raw": round(g_raw, 4) if g_raw is not None else None,
+        "g_used": round(g_used, 4) if g_used is not None else None,
+        "g_capped": g_capped,
+        "g_cap_reason": g_cap_reason,
+        "cagr_span_years": div_metrics["cagr_span_years"],
+        "cagr_start_year": div_metrics["cagr_start_year"],
+        "cagr_end_year": div_metrics["cagr_end_year"],
+        "latest_div_yoy": round(div_metrics["latest_div_yoy"], 4)
+        if div_metrics["latest_div_yoy"] is not None
+        else None,
+        "dividend_cut": div_metrics["dividend_cut"],
+        "consecutive_non_cut_years": div_metrics["consecutive_non_cut_years"],
+        "intrinsic_price": round(intrinsic_price, 1) if intrinsic_price is not None else None,
+        "margin_of_safety": round(margin_of_safety, 4) if margin_of_safety is not None else None,
+        "upside_pct": round(upside_pct, 4) if upside_pct is not None else None,
+        "implied_g": round(implied_g, 4) if implied_g is not None else None,
+        "discount_rate": params.discount_rate,
+        # Operating profit outputs
+        "op_income_oku": round(op_oku, 1) if op_oku is not None else None,
+        "revenue_oku": round(op_metrics["latest_revenue_oku"], 1)
+        if op_metrics["latest_revenue_oku"] is not None
+        else None,
+        "op_margin": round(op_margin, 4) if op_margin is not None else None,
+        "avg_op_margin": round(op_metrics["avg_op_margin"], 4)
+        if op_metrics["avg_op_margin"] is not None
+        else None,
+        "consecutive_profitable_years": consec_years,
+        "total_financial_years": op_metrics["total_financial_years"],
+        "op_yoy_growth": round(op_yoy, 4) if op_yoy is not None else None,
+        "op_cagr": round(op_metrics["op_cagr"], 4) if op_metrics["op_cagr"] is not None else None,
+        "op_metric_label": op_metrics["metric_label"],
+        # Financial health & Cash flow outputs
+        "equity_ratio": round(equity_ratio, 4) if equity_ratio is not None else None,
+        "equity_oku": round(eq_metrics["equity_oku"], 1) if eq_metrics["equity_oku"] is not None else None,
+        "total_assets_oku": round(eq_metrics["total_assets_oku"], 1)
+        if eq_metrics["total_assets_oku"] is not None
+        else None,
+        "equity_ratio_yoy_diff": round(eq_metrics["equity_ratio_yoy_diff"], 4)
+        if eq_metrics["equity_ratio_yoy_diff"] is not None
+        else None,
+        "equity_exempted": equity_exempted,
+        "payout_ratio": round(payout_ratio, 4) if payout_ratio is not None else None,
+        "ocf_oku": round(latest_ocf_oku, 1) if latest_ocf_oku is not None else None,
+        "fcf_oku": round(cf_metrics["latest_fcf_oku"], 1)
+        if cf_metrics["latest_fcf_oku"] is not None
+        else None,
+        "consecutive_positive_ocf_years": consec_ocf,
+        "total_ocf_years": cf_metrics["total_ocf_years"],
+        "ocf_to_op_ratio": round(cf_metrics["ocf_to_op_ratio"], 2)
+        if cf_metrics["ocf_to_op_ratio"] is not None
+        else None,
+        # Historical series for charts
+        "annual_dividends": annual_divs,
+        "financial_history": fin_history,
+        "cashflow_history": cf_history,
+        "balance_history": balance_history,
+        "sensitivity": sensitivity,
+        # Screening status
+        "passes_valuation": passes_valuation,
+        "passes_op": passes_op,
+        "passes_health": passes_health,
+        "passes_all": passes_all,
+        "fail_reasons": fail_reasons,
+        "score": round(score, 1),
+    }
+
+
+def screen_stocks(
+    stocks: List[Dict[str, Any]],
+    params: ScreeningParams,
+) -> Dict[str, Any]:
+    """Evaluate all stocks and return sorted results plus summary KPIs."""
+    evaluated = [evaluate_stock(s, params) for s in stocks]
+    evaluated.sort(
+        key=lambda x: (
+            1 if x["passes_all"] else 0,
+            x["margin_of_safety"] if x["margin_of_safety"] is not None else -999.0,
+            x["score"],
+        ),
+        reverse=True,
+    )
+
+    passed = [x for x in evaluated if x["passes_all"]]
+    val_only = [x for x in evaluated if x["passes_valuation"] and not x["passes_all"]]
+    op_only = [x for x in evaluated if x["passes_op"] and x["passes_health"] and not x["passes_valuation"]]
+
+    def _avg(items: List[Dict[str, Any]], key: str) -> Optional[float]:
+        vals = [x[key] for x in items if x.get(key) is not None]
+        return round(sum(vals) / len(vals), 4) if vals else None
+
+    target_for_avg = passed if passed else evaluated
+    summary = {
+        "total_count": len(evaluated),
+        "passed_count": len(passed),
+        "valuation_only_count": len(val_only),
+        "op_only_count": len(op_only),
+        "avg_margin_of_safety": _avg(target_for_avg, "margin_of_safety"),
+        "avg_dividend_yield": _avg(target_for_avg, "dividend_yield"),
+        "avg_op_margin": _avg(target_for_avg, "op_margin"),
+        "avg_equity_ratio": _avg(target_for_avg, "equity_ratio"),
+        "avg_payout_ratio": _avg(target_for_avg, "payout_ratio"),
+        "avg_g_used": _avg(target_for_avg, "g_used"),
+        "live_count": sum(1 for x in evaluated if x["data_source"] == "yahoo_finance"),
+        "sample_count": sum(1 for x in evaluated if x["data_source"] != "yahoo_finance"),
+    }
+
+    return {
+        "params": params.__dict__,
+        "summary": summary,
+        "results": evaluated,
+    }

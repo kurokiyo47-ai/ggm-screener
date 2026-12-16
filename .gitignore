@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.env
+.DS_Store
+Thumbs.db
+
+# Runtime local SQLite cache & personal watchlist (jpx_master.json is kept for instant cloud boot)
+data/screener_cache.db
+data/screener_cache.db-wal
+data/screener_cache.db-shm
+data/cache.json
+data/watchlist.json
+data/*.tmp

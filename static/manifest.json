@@ -1,0 +1,26 @@
+{
+  "name": "ゴードン成長スクリーナー JP",
+  "short_name": "GGMスクリーナー",
+  "description": "日本株の理論株価（ゴードン成長モデル）× 営業利益 × 自己資本比率・配当性向・営業CFで割安優良株を自動抽出",
+  "lang": "ja",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/static/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

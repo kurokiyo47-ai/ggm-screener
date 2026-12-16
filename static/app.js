@@ -1,0 +1,1374 @@
+/* Gordon Growth Model JP Stock Screener Frontend (Desktop + iPhone PWA) */
+
+const state = {
+  groupId: "all", // Defaults to 東証プライム厳選50銘柄 (fast real scan) or switched to 東証プライム全銘柄
+  sectorFilter: "ALL",
+  includeWatchlist: true,
+  watchlist: [],
+  groups: [],
+  sectors: [],
+  jpx: null,
+  coverage: null,
+  isMarketWide: false,
+  results: [],
+  summary: null,
+  cache: null,
+  filterTab: "passed", // passed | all | val_only
+  chartTab: "scatter", // scatter | valuation
+  searchQuery: "",
+  sortKey: "margin_of_safety",
+  sortDir: "desc",
+  visibleLimit: 120,
+  activePresetKey: "default",
+  isLoading: true,
+  fetchJobId: null,
+  fetchPollTimer: null,
+};
+
+const QUICK_PRESETS = {
+  default: {
+    label: "デフォルト",
+    discount_rate: 0.07,
+    g_cap: 0.035,
+    g_years: 5,
+    min_margin_of_safety: 0.15,
+    exclude_dividend_cut: false,
+    clamp_negative_g_zero: false,
+    min_operating_margin: 0.10,
+    min_operating_income_oku: 100,
+    min_profitable_years: 3,
+    require_op_growth: false,
+    include_financials: true,
+    min_equity_ratio: 0.40,
+    exempt_financials_equity: false,
+    enable_payout_limit: true,
+    max_payout_ratio: 0.65,
+    require_positive_ocf: true,
+    min_positive_ocf_years: 3,
+    require_ocf_ge_op: false,
+  },
+  ironclad: {
+    label: "鉄壁高配当",
+    discount_rate: 0.07,
+    g_cap: 0.035,
+    g_years: 5,
+    min_margin_of_safety: 0.10,
+    exclude_dividend_cut: true,
+    clamp_negative_g_zero: false,
+    min_operating_margin: 0.10,
+    min_operating_income_oku: 100,
+    min_profitable_years: 3,
+    require_op_growth: false,
+    include_financials: true,
+    min_equity_ratio: 0.50,
+    exempt_financials_equity: false,
+    enable_payout_limit: true,
+    max_payout_ratio: 0.55,
+    require_positive_ocf: true,
+    min_positive_ocf_years: 3,
+    require_ocf_ge_op: false,
+  },
+  cashflow: {
+    label: "キャッシュ創出力重視",
+    discount_rate: 0.07,
+    g_cap: 0.035,
+    g_years: 5,
+    min_margin_of_safety: 0.10,
+    exclude_dividend_cut: false,
+    clamp_negative_g_zero: false,
+    min_operating_margin: 0.12,
+    min_operating_income_oku: 100,
+    min_profitable_years: 3,
+    require_op_growth: false,
+    include_financials: true,
+    min_equity_ratio: 0.40,
+    exempt_financials_equity: false,
+    enable_payout_limit: true,
+    max_payout_ratio: 0.60,
+    require_positive_ocf: true,
+    min_positive_ocf_years: 3,
+    require_ocf_ge_op: true,
+  },
+};
+
+const el = (id) => document.getElementById(id);
+
+function fmtYen(v) {
+  if (v === null || v === undefined) return "—";
+  return `¥${Number(v).toLocaleString("ja-JP", { maximumFractionDigits: 1 })}`;
+}
+
+function fmtPct(v, digits = 1, signed = false) {
+  if (v === null || v === undefined) return "—";
+  const pct = v * 100;
+  const sign = signed && pct > 0 ? "+" : "";
+  return `${sign}${pct.toFixed(digits)}%`;
+}
+
+function fmtOku(v) {
+  if (v === null || v === undefined) return "—";
+  if (Math.abs(v) >= 10000) {
+    return `${(v / 10000).toFixed(2)}兆円`;
+  }
+  return `${Math.round(v).toLocaleString("ja-JP")}億円`;
+}
+
+function showToast(msg) {
+  const t = el("toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => t.classList.add("hidden"), 3400);
+}
+
+function setSkeletonLoading(loading) {
+  state.isLoading = loading;
+  const sk = el("skeletonList");
+  const tbody = el("resultsTbody");
+  const cards = el("mobileCardList");
+  const empty = el("emptyState");
+  if (loading) {
+    sk.classList.remove("hidden");
+    tbody.innerHTML = "";
+    cards.innerHTML = "";
+    empty.classList.add("hidden");
+  } else {
+    sk.classList.add("hidden");
+  }
+}
+
+function readParamsFromUI() {
+  return {
+    discount_rate: parseFloat(el("discountRate").value) / 100,
+    g_cap: parseFloat(el("gCap").value) / 100,
+    g_years: parseInt(el("gYears").value, 10),
+    min_margin_of_safety: parseFloat(el("minMos").value) / 100,
+    exclude_dividend_cut: el("excludeDividendCut").checked,
+    clamp_negative_g_zero: el("clampNegativeG").checked,
+    min_operating_margin: parseFloat(el("minOpMargin").value) / 100,
+    min_operating_income_oku: parseFloat(el("minOpIncome").value) || 0,
+    min_profitable_years: parseInt(el("minProfitYears").value, 10),
+    require_op_growth: el("requireOpGrowth").checked,
+    include_financials: el("includeFinancials").checked,
+    min_equity_ratio: parseFloat(el("minEquityRatio").value) / 100,
+    exempt_financials_equity: el("exemptFinancialsEquity").checked,
+    enable_payout_limit: el("enablePayoutLimit").checked,
+    max_payout_ratio: parseFloat(el("maxPayoutRatio").value) / 100,
+    require_positive_ocf: el("requirePositiveOcf").checked,
+    min_positive_ocf_years: parseInt(el("minPositiveOcfYears").value, 10),
+    require_ocf_ge_op: el("requireOcfGeOp").checked,
+  };
+}
+
+function applyPresetToUI(presetKey, notify = false) {
+  const p = QUICK_PRESETS[presetKey] || QUICK_PRESETS.default;
+  state.activePresetKey = presetKey;
+
+  el("discountRate").value = (p.discount_rate * 100).toFixed(2);
+  el("gCap").value = (p.g_cap * 100).toFixed(2);
+  el("gYears").value = String(p.g_years);
+  el("minMos").value = String(Math.round(p.min_margin_of_safety * 100));
+  el("excludeDividendCut").checked = p.exclude_dividend_cut;
+  el("clampNegativeG").checked = p.clamp_negative_g_zero;
+  el("minOpMargin").value = String(Math.round(p.min_operating_margin * 100));
+  el("minOpIncome").value = String(p.min_operating_income_oku);
+  el("minProfitYears").value = String(p.min_profitable_years);
+  el("requireOpGrowth").checked = p.require_op_growth;
+  el("includeFinancials").checked = p.include_financials;
+  el("minEquityRatio").value = String(Math.round(p.min_equity_ratio * 100));
+  el("exemptFinancialsEquity").checked = p.exempt_financials_equity;
+  el("enablePayoutLimit").checked = p.enable_payout_limit;
+  el("maxPayoutRatio").value = String(Math.round(p.max_payout_ratio * 100));
+  el("requirePositiveOcf").checked = p.require_positive_ocf;
+  el("minPositiveOcfYears").value = String(p.min_positive_ocf_years);
+  el("requireOcfGeOp").checked = p.require_ocf_ge_op;
+
+  updatePresetPillHighlight();
+  updateSliderLabels();
+  if (notify) {
+    showToast(`条件プリセット「${p.label}」を適用しました`);
+  }
+  runScreen();
+}
+
+function updatePresetPillHighlight() {
+  document.querySelectorAll(".preset-pill").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.presetKey === state.activePresetKey);
+  });
+}
+
+function updateSliderLabels() {
+  const r = parseFloat(el("discountRate").value);
+  const gCap = parseFloat(el("gCap").value);
+  const minMos = parseFloat(el("minMos").value);
+  const minOpMargin = parseFloat(el("minOpMargin").value);
+  const minOpIncome = parseFloat(el("minOpIncome").value) || 0;
+  const minEq = parseFloat(el("minEquityRatio").value);
+  const maxPayout = parseFloat(el("maxPayoutRatio").value);
+
+  el("discountRateVal").textContent = `${r.toFixed(2)}%`;
+  el("gCapVal").textContent = `${gCap.toFixed(2)}%`;
+  el("minMosVal").textContent = `${minMos.toFixed(0)}%`;
+  el("minOpMarginVal").textContent = `${minOpMargin.toFixed(1)}%`;
+  el("minOpIncomeVal").textContent = `${minOpIncome.toLocaleString("ja-JP")}億円`;
+  el("minEquityRatioVal").textContent = `${minEq.toFixed(0)}%`;
+  el("maxPayoutRatioVal").textContent = `${maxPayout.toFixed(0)}%`;
+  el("formulaSummary").textContent = `r = ${r.toFixed(2)}%, g上限 = ${gCap.toFixed(2)}%`;
+
+  el("payoutSliderGroup").style.opacity = el("enablePayoutLimit").checked ? "1" : "0.45";
+  el("ocfYearsGroup").style.opacity = el("requirePositiveOcf").checked ? "1" : "0.45";
+}
+
+function populateUniverseDropdowns() {
+  const sel = el("presetSelect");
+  const prev = sel.value || state.groupId;
+  sel.innerHTML = "";
+  for (const g of state.groups) {
+    const opt = document.createElement("option");
+    opt.value = g.id;
+    opt.textContent = g.label;
+    sel.appendChild(opt);
+  }
+  if (state.groups.some((g) => g.id === prev)) {
+    sel.value = prev;
+    state.groupId = prev;
+  } else {
+    sel.value = state.groupId;
+  }
+
+  const sSel = el("sectorSelect");
+  const prevSec = sSel.value || state.sectorFilter;
+  sSel.innerHTML = `<option value="ALL">全業種</option>`;
+  for (const sec of state.sectors) {
+    const opt = document.createElement("option");
+    opt.value = sec;
+    opt.textContent = sec;
+    sSel.appendChild(opt);
+  }
+  sSel.value = state.sectors.includes(prevSec) ? prevSec : "ALL";
+  state.sectorFilter = sSel.value;
+
+  renderJpxStatus();
+}
+
+function renderJpxStatus() {
+  const jpx = state.jpx || {};
+  const txt = el("jpxStatusText");
+  const btn = el("btnSyncJpx");
+  if (jpx.loaded) {
+    const c = jpx.counts || {};
+    txt.innerHTML = `同期済（${escapeHtml(jpx.as_of_date || "-")}）<br/>プライム <strong>${(c.tse_prime || 0).toLocaleString()}</strong> / スタンダード ${(c.tse_standard || 0).toLocaleString()} / グロース ${(c.tse_growth || 0).toLocaleString()}`;
+    btn.textContent = "再同期";
+  } else {
+    txt.textContent = "未取得（ボタンでJPX公式の東証プライム・全市場一覧を取得）";
+    btn.textContent = "公式一覧を同期";
+  }
+}
+
+/* Mobile Filter Bottom Sheet */
+function openFilterSheet() {
+  el("filterSidebar").classList.add("sheet-open");
+  el("filterSheetBackdrop").classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+}
+
+function closeFilterSheet() {
+  el("filterSidebar").classList.remove("sheet-open");
+  el("filterSheetBackdrop").classList.add("hidden");
+  document.body.style.overflow = "";
+}
+
+async function init() {
+  // Register PWA Service Worker
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+
+  setSkeletonLoading(true);
+  try {
+    const res = await fetch("/api/presets");
+    const data = await res.json();
+    state.groups = data.groups || [];
+    state.sectors = data.sectors || [];
+    state.jpx = data.jpx || {};
+    state.watchlist = data.watchlist || [];
+    state.cache = data.cache || {};
+
+    // If user already has > 60 cached stocks in SQLite, default to TSE Prime; otherwise fast Prime 50
+    if (state.jpx.loaded && (state.cache.cached_live_count || 0) > 60) {
+      state.groupId = "tse_prime";
+    } else {
+      state.groupId = "all";
+    }
+
+    populateUniverseDropdowns();
+    renderWatchlistChips();
+    updateSliderLabels();
+    bindEvents();
+    await runScreen();
+
+    if (data.active_job && !data.active_job.done) {
+      attachFetchPoller(data.active_job);
+    }
+  } catch (err) {
+    setSkeletonLoading(false);
+    showToast(`初期読み込みに失敗しました: ${err}`);
+  }
+}
+
+function bindEvents() {
+  el("btnSyncJpx").addEventListener("click", syncJpxList);
+
+  el("presetSelect").addEventListener("change", (e) => {
+    state.groupId = e.target.value;
+    state.visibleLimit = 120;
+    runScreen();
+  });
+
+  el("sectorSelect").addEventListener("change", (e) => {
+    state.sectorFilter = e.target.value;
+    state.visibleLimit = 120;
+    runScreen();
+  });
+
+  el("includeWatchlist").addEventListener("change", (e) => {
+    state.includeWatchlist = e.target.checked;
+    runScreen();
+  });
+
+  // Quick condition preset pills
+  document.querySelectorAll(".preset-pill").forEach((btn) => {
+    btn.addEventListener("click", () => applyPresetToUI(btn.dataset.presetKey, true));
+  });
+
+  let debounceTimer = null;
+  const triggerDebounced = () => {
+    state.activePresetKey = null;
+    updatePresetPillHighlight();
+    updateSliderLabels();
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(runScreen, 90);
+  };
+
+  [
+    "discountRate",
+    "gCap",
+    "gYears",
+    "minMos",
+    "excludeDividendCut",
+    "clampNegativeG",
+    "minOpMargin",
+    "minOpIncome",
+    "minProfitYears",
+    "requireOpGrowth",
+    "includeFinancials",
+    "minEquityRatio",
+    "exemptFinancialsEquity",
+    "enablePayoutLimit",
+    "maxPayoutRatio",
+    "requirePositiveOcf",
+    "minPositiveOcfYears",
+    "requireOcfGeOp",
+  ].forEach((id) => {
+    el(id).addEventListener("input", triggerDebounced);
+    el(id).addEventListener("change", triggerDebounced);
+  });
+
+  el("btnResetParams").addEventListener("click", () => applyPresetToUI("default", true));
+  el("btnAddWatchlist").addEventListener("click", addWatchlist);
+  el("watchlistInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") addWatchlist();
+  });
+
+  // Scan / Export triggers (Desktop & Mobile)
+  el("btnFetchLive").addEventListener("click", () => startLiveFetch());
+  el("btnBannerFetch").addEventListener("click", () => startLiveFetch());
+  el("btnEmptyScan").addEventListener("click", () => startLiveFetch());
+  el("btnMobileScan").addEventListener("click", () => {
+    if (state.fetchJobId && !el("btnStopFetch").disabled) {
+      stopLiveFetch();
+    } else {
+      startLiveFetch();
+    }
+  });
+  el("btnRefreshPassed").addEventListener("click", refreshPassedStocks);
+  el("btnMobileRefreshPassed").addEventListener("click", refreshPassedStocks);
+  el("btnStopFetch").addEventListener("click", stopLiveFetch);
+  el("btnExportCsv").addEventListener("click", exportCsv);
+  el("btnMobileCsv").addEventListener("click", exportCsv);
+
+  // Mobile Filter Sheet open/close
+  el("btnOpenFilterSheet").addEventListener("click", openFilterSheet);
+  el("btnCloseFilterSheet").addEventListener("click", closeFilterSheet);
+  el("btnApplyFilterSheet").addEventListener("click", closeFilterSheet);
+  el("filterSheetBackdrop").addEventListener("click", closeFilterSheet);
+
+  el("btnLoadMore").addEventListener("click", () => {
+    state.visibleLimit += 120;
+    renderResults();
+  });
+
+  document.querySelectorAll("[data-filter-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-filter-tab]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.filterTab = btn.dataset.filterTab;
+      renderResults();
+    });
+  });
+
+  document.querySelectorAll("[data-chart-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-chart-tab]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.chartTab = btn.dataset.chartTab;
+      renderCharts();
+    });
+  });
+
+  el("searchInput").addEventListener("input", (e) => {
+    state.searchQuery = e.target.value.trim().toLowerCase();
+    renderResults();
+  });
+
+  el("mobileSortSelect").addEventListener("change", (e) => {
+    const [key, dir] = e.target.value.split(":");
+    state.sortKey = key;
+    state.sortDir = dir;
+    renderResults();
+  });
+
+  document.querySelectorAll("#resultsTable th[data-sort]").forEach((th) => {
+    th.addEventListener("click", () => {
+      const key = th.dataset.sort;
+      if (state.sortKey === key) {
+        state.sortDir = state.sortDir === "desc" ? "asc" : "desc";
+      } else {
+        state.sortKey = key;
+        state.sortDir = key === "short_code" || key === "name" ? "asc" : "desc";
+      }
+      renderResults();
+    });
+  });
+
+  el("btnCloseDrawer").addEventListener("click", closeDrawer);
+  el("drawerBackdrop").addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeDrawer();
+      closeFilterSheet();
+    }
+  });
+}
+
+function renderWatchlistChips() {
+  const container = el("watchlistChips");
+  container.innerHTML = "";
+  if (!state.watchlist.length) {
+    container.innerHTML = `<span class="help-text">登録済みマイ銘柄はまだありません</span>`;
+    return;
+  }
+  for (const item of state.watchlist) {
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    chip.innerHTML = `<span>${escapeHtml(item.code.replace(".T", ""))} ${escapeHtml(item.name !== item.code.replace(".T", "") ? item.name : "")}</span>`;
+    const delBtn = document.createElement("button");
+    delBtn.textContent = "×";
+    delBtn.title = "削除";
+    delBtn.addEventListener("click", () => removeWatchlist(item.code));
+    chip.appendChild(delBtn);
+    container.appendChild(chip);
+  }
+}
+
+async function addWatchlist() {
+  const input = el("watchlistInput");
+  const raw = input.value.trim();
+  if (!raw) return;
+  const res = await fetch("/api/watchlist", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tickers: raw }),
+  });
+  const data = await res.json();
+  state.watchlist = data.watchlist || [];
+  renderWatchlistChips();
+  input.value = "";
+  if (data.added && data.added.length) {
+    showToast(`${data.added.length}銘柄を追加しました。スキャンで実データを取得できます。`);
+  }
+  if (data.invalid && data.invalid.length) {
+    showToast(`形式エラー: ${data.invalid.join(", ")}（4桁の証券コードを入力）`);
+  }
+  await runScreen();
+}
+
+async function removeWatchlist(code) {
+  const res = await fetch(`/api/watchlist?code=${encodeURIComponent(code)}`, { method: "DELETE" });
+  const data = await res.json();
+  state.watchlist = data.watchlist || [];
+  renderWatchlistChips();
+  await runScreen();
+}
+
+async function syncJpxList() {
+  const btn = el("btnSyncJpx");
+  btn.disabled = true;
+  btn.textContent = "同期中...";
+  try {
+    const res = await fetch("/api/jpx/sync", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      showToast(`JPX取得失敗: ${data.error || "接続を確認してください"}`);
+      return;
+    }
+    state.jpx = data.jpx || {};
+    state.groups = data.groups || state.groups;
+    state.sectors = data.sectors || state.sectors;
+    populateUniverseDropdowns();
+    showToast(`JPX公式一覧を同期しました（プライム ${state.jpx.counts?.tse_prime?.toLocaleString()}社 / 全上場 ${state.jpx.counts?.tse_all?.toLocaleString()}社）`);
+    await runScreen();
+  } catch (err) {
+    showToast(`JPX取得エラー: ${err}`);
+  } finally {
+    btn.disabled = false;
+    renderJpxStatus();
+  }
+}
+
+async function runScreen(showSkeleton = false) {
+  if (showSkeleton) setSkeletonLoading(true);
+  const params = readParamsFromUI();
+  try {
+    const res = await fetch("/api/screen", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        group_id: state.groupId,
+        sector_filter: state.sectorFilter,
+        include_watchlist: state.includeWatchlist,
+        params,
+      }),
+    });
+    const data = await res.json();
+    state.results = data.results || [];
+    state.summary = data.summary || {};
+    state.cache = data.cache || {};
+    state.coverage = data.coverage || {};
+    state.isMarketWide = Boolean(data.is_market_wide);
+    if (data.jpx) {
+      state.jpx = data.jpx;
+      renderJpxStatus();
+    }
+  } finally {
+    setSkeletonLoading(false);
+  }
+
+  renderHeaderStatus();
+  renderCoverage();
+  renderKPIs();
+  renderCharts();
+  renderResults();
+}
+
+function renderCoverage() {
+  const cov = state.coverage || {};
+  const total = cov.universe_total || 0;
+  const cached = cov.cached_live_in_universe || 0;
+  const unfetched = cov.unfetched_in_universe || 0;
+  const pct = total > 0 ? Math.round((cached / total) * 100) : 0;
+  el("coverageText").textContent = `対象 ${total.toLocaleString()}銘柄（取得済 ${cached.toLocaleString()} / 未取得 ${unfetched.toLocaleString()}）`;
+  el("coveragePct").textContent = `${pct}%`;
+  el("coverageFill").style.width = `${pct}%`;
+}
+
+function renderHeaderStatus() {
+  const pill = el("cacheStatusPill");
+  const banner = el("sampleNoticeBanner");
+  const cov = state.coverage || {};
+  const total = cov.universe_total || 0;
+  const cached = cov.cached_live_in_universe || 0;
+  const unfetched = cov.unfetched_in_universe || 0;
+
+  if (cached === 0) {
+    pill.className = "status-pill status-sample";
+    pill.textContent = `未スキャン (${total.toLocaleString()}社)`;
+    el("noticeTitle").textContent = `選択中の対象（${total.toLocaleString()}銘柄）はまだ実データ未取得です。`;
+    el("noticeSub").textContent = "「スキャン開始」を押すとYahoo Financeから最新株価・配当履歴・財務諸表を並列＆制限対策付きで取得し、SQLiteへ保存します。";
+    el("btnBannerFetch").textContent = "▶ スキャン開始";
+    banner.classList.remove("hidden");
+  } else if (unfetched > 0) {
+    pill.className = "status-pill status-live";
+    pill.textContent = `取得済 ${cached.toLocaleString()} / ${total.toLocaleString()}`;
+    el("noticeTitle").textContent = `${cached.toLocaleString()} / ${total.toLocaleString()} 銘柄を実データ取得済（未取得残り ${unfetched.toLocaleString()}社）`;
+    el("noticeSub").textContent = "「続きから取得」を押すと未取得分から段階的にスキャンを再開します。";
+    el("btnBannerFetch").textContent = "▶ 続きから取得";
+    banner.classList.remove("hidden");
+  } else {
+    pill.className = "status-pill status-live";
+    pill.textContent = `LIVE ${cached.toLocaleString()}銘柄`;
+    banner.classList.add("hidden");
+  }
+}
+
+function renderKPIs() {
+  const s = state.summary || {};
+  el("kpiPassed").textContent = `${s.passed_count ?? 0} 銘柄`;
+  el("kpiPassedSub").textContent = `取得済 ${s.total_count ?? 0} 銘柄中（割安のみ: ${s.valuation_only_count ?? 0}）`;
+  el("kpiAvgMos").textContent = fmtPct(s.avg_margin_of_safety, 1, true);
+  el("kpiAvgOpMargin").textContent = fmtPct(s.avg_op_margin, 1);
+  el("kpiAvgEquity").textContent = fmtPct(s.avg_equity_ratio, 1);
+  el("kpiAvgYield").textContent = fmtPct(s.avg_dividend_yield, 2);
+  el("kpiAvgGSub").textContent = `配当性向 ${fmtPct(s.avg_payout_ratio, 1)} / g ${fmtPct(s.avg_g_used, 2)}`;
+
+  el("tabPassed").textContent = `合格 (${s.passed_count ?? 0})`;
+  el("tabAll").textContent = `全取得済 (${s.total_count ?? 0})`;
+  el("tabValOnly").textContent = `割安のみ (${s.valuation_only_count ?? 0})`;
+}
+
+function formatEta(seconds) {
+  if (!seconds || seconds <= 0) return "";
+  if (seconds < 60) return `残り約 ${seconds}秒`;
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `残り約 ${m}分${s > 0 ? `${s}秒` : ""}`;
+}
+
+async function startLiveFetch(explicitCodes = null, forceOverride = null) {
+  el("btnFetchLive").disabled = true;
+  const forceRefresh = forceOverride !== null ? forceOverride : el("forceRefreshCheck").checked;
+  const delaySec = parseFloat(el("delaySecSelect").value) || 0.9;
+  const concurrency = parseInt(el("concurrencySelect").value, 10) || 2;
+  const batchLimit = explicitCodes ? 0 : parseInt(el("batchLimitSelect").value, 10) || 0;
+  const cacheTtlDays = parseFloat(el("cacheTtlSelect").value) || 7;
+
+  const payload = {
+    group_id: state.groupId,
+    sector_filter: state.sectorFilter,
+    include_watchlist: state.includeWatchlist,
+    force_refresh: forceRefresh,
+    delay_sec: delaySec,
+    concurrency,
+    batch_limit: batchLimit,
+    cache_ttl_days: cacheTtlDays,
+  };
+  if (explicitCodes) payload.codes = explicitCodes;
+
+  // Show skeleton immediately if no results yet
+  if (!state.results.length) {
+    setSkeletonLoading(true);
+  }
+
+  try {
+    const res = await fetch("/api/fetch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const job = await res.json();
+    if (!res.ok) {
+      el("btnFetchLive").disabled = false;
+      setSkeletonLoading(false);
+      showToast(job.error || "スキャン開始に失敗しました");
+      return;
+    }
+
+    if (job.done && job.total === 0) {
+      el("btnFetchLive").disabled = false;
+      setSkeletonLoading(false);
+      showToast(`全${job.skipped_cached.toLocaleString()}銘柄がキャッシュ有効期間内です（再取得は「強制再取得」をONに）。`);
+      await runScreen();
+      return;
+    }
+
+    attachFetchPoller(job);
+  } catch (err) {
+    el("btnFetchLive").disabled = false;
+    setSkeletonLoading(false);
+    showToast(`通信エラー: ${err}`);
+  }
+}
+
+async function refreshPassedStocks() {
+  const passedCodes = state.results.filter((r) => r.passes_all).map((r) => r.code);
+  if (!passedCodes.length) {
+    showToast("現在合格している銘柄がありません。");
+    return;
+  }
+  showToast(`合格 ${passedCodes.length}銘柄を最新データへ更新します...`);
+  await startLiveFetch(passedCodes, true);
+}
+
+async function stopLiveFetch() {
+  if (!state.fetchJobId) return;
+  el("btnStopFetch").disabled = true;
+  await fetch(`/api/fetch/stop/${state.fetchJobId}`, { method: "POST" });
+  showToast("一時停止しました。取得済み銘柄はすべてSQLiteに保存されています。");
+}
+
+function attachFetchPoller(job) {
+  state.fetchJobId = job.job_id;
+  el("btnFetchLive").disabled = true;
+  el("btnStopFetch").disabled = false;
+  el("mobileScanLabel").textContent = "一時停止";
+  el("fetchProgressBar").classList.remove("hidden");
+  updateFetchBanner(job);
+
+  let lastCompleted = -1;
+  clearInterval(state.fetchPollTimer);
+  state.fetchPollTimer = setInterval(async () => {
+    const sRes = await fetch(`/api/fetch/status/${state.fetchJobId}`);
+    if (!sRes.ok) return;
+    const status = await sRes.json();
+    updateFetchBanner(status);
+    if (status.completed > lastCompleted && (status.completed - lastCompleted >= 3 || status.done)) {
+      lastCompleted = status.completed;
+      await runScreen();
+    }
+    if (status.done) {
+      clearInterval(state.fetchPollTimer);
+      state.fetchJobId = null;
+      el("btnFetchLive").disabled = false;
+      el("btnStopFetch").disabled = true;
+      el("mobileScanLabel").textContent = "スキャン開始";
+      setTimeout(() => {
+        if (!state.fetchJobId) {
+          el("fetchProgressBar").classList.add("hidden");
+        }
+      }, 4500);
+      showToast(status.status_message || `取得完了: 成功 ${status.succeeded}銘柄`);
+      await runScreen();
+    }
+  }, 1000);
+}
+
+function updateFetchBanner(job) {
+  const pct = job.total > 0 ? Math.round((job.completed / job.total) * 100) : 100;
+  el("fetchProgressFill").style.width = `${pct}%`;
+  el("fetchProgressTitle").textContent = job.status_message || `取得中 (${job.completed}/${job.total})`;
+  const eta = formatEta(job.eta_seconds);
+  const rlNote = job.rate_limit_hits > 0 ? ` | 制限回避:${job.rate_limit_hits}回` : "";
+  const remNote = job.remaining_after_batch > 0 ? ` | 残:${job.remaining_after_batch}社` : "";
+  el("fetchProgressDetail").textContent =
+    `${job.completed}/${job.total} (${pct}%) | 成功 ${job.succeeded} / 失敗 ${job.failed} ${eta ? `| ${eta}` : ""}${rlNote}${remNote}`;
+}
+
+async function exportCsv() {
+  const params = readParamsFromUI();
+  const passedOnly = state.filterTab === "passed";
+  const res = await fetch("/api/export/csv", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      group_id: state.groupId,
+      sector_filter: state.sectorFilter,
+      include_watchlist: state.includeWatchlist,
+      passed_only: passedOnly,
+      params,
+    }),
+  });
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = passedOnly ? "gordon_undervalued_jp.csv" : "gordon_all_jp.csv";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  showToast("CSVをダウンロードしました（Excel対応 UTF-8 BOM）");
+}
+
+function getFilteredAndSortedResults() {
+  let rows = state.results.slice();
+  if (state.filterTab === "passed") {
+    rows = rows.filter((r) => r.passes_all);
+  } else if (state.filterTab === "val_only") {
+    rows = rows.filter((r) => r.passes_valuation && !r.passes_all);
+  }
+
+  if (state.searchQuery) {
+    const q = state.searchQuery;
+    rows = rows.filter(
+      (r) =>
+        r.short_code.toLowerCase().includes(q) ||
+        r.name.toLowerCase().includes(q) ||
+        r.sector.toLowerCase().includes(q)
+    );
+  }
+
+  const key = state.sortKey;
+  const dir = state.sortDir === "asc" ? 1 : -1;
+  rows.sort((a, b) => {
+    const va = a[key];
+    const vb = b[key];
+    if (va === null || va === undefined) return 1;
+    if (vb === null || vb === undefined) return -1;
+    if (typeof va === "string") return va.localeCompare(vb, "ja") * dir;
+    return (va - vb) * dir;
+  });
+  return rows;
+}
+
+function renderResults() {
+  const tbody = el("resultsTbody");
+  const cards = el("mobileCardList");
+  const empty = el("emptyState");
+  const emptyText = el("emptyStateText");
+  const emptyBtn = el("btnEmptyScan");
+  const loadMoreWrap = el("loadMoreWrap");
+  const allRows = getFilteredAndSortedResults();
+
+  document.querySelectorAll("#resultsTable th[data-sort]").forEach((th) => {
+    th.classList.remove("sorted-asc", "sorted-desc");
+    if (th.dataset.sort === state.sortKey) {
+      th.classList.add(state.sortDir === "asc" ? "sorted-asc" : "sorted-desc");
+    }
+  });
+
+  tbody.innerHTML = "";
+  cards.innerHTML = "";
+
+  if (!allRows.length) {
+    loadMoreWrap.classList.add("hidden");
+    empty.classList.remove("hidden");
+    if ((state.coverage?.cached_live_in_universe || 0) === 0) {
+      emptyText.textContent =
+        "まだ実データが取得されていません。下のボタンからYahoo Financeの実データスキャンを開始すると、条件を満たす割安優良株を自動抽出します。";
+      emptyBtn.classList.remove("hidden");
+    } else {
+      emptyText.textContent =
+        "現在の条件に一致する銘柄がありません。上部のプリセット切替やフィルタ調整、「全取得済」タブで各銘柄の数値を確認できます。";
+      emptyBtn.classList.add("hidden");
+    }
+    return;
+  }
+
+  empty.classList.add("hidden");
+
+  const rows = allRows.slice(0, state.visibleLimit);
+  if (allRows.length > rows.length) {
+    loadMoreWrap.classList.remove("hidden");
+    el("btnLoadMore").textContent = `さらに表示（表示中 ${rows.length} / 全 ${allRows.length.toLocaleString()}件）`;
+  } else {
+    loadMoreWrap.classList.add("hidden");
+  }
+
+  const params = readParamsFromUI();
+
+  for (const r of rows) {
+    const mosCls = r.margin_of_safety !== null && r.margin_of_safety > 0 ? "val-pos" : "val-neg";
+    const upCls = r.upside_pct !== null && r.upside_pct > 0 ? "val-pos" : "val-neg";
+    const eqCls =
+      r.equity_ratio === null
+        ? ""
+        : r.equity_ratio >= params.min_equity_ratio
+          ? "val-pos"
+          : r.equity_exempted
+            ? "val-warn"
+            : "val-neg";
+    const payoutCls =
+      r.payout_ratio === null
+        ? ""
+        : params.enable_payout_limit && r.payout_ratio > params.max_payout_ratio
+          ? "val-neg"
+          : "";
+    const ocfCls = r.ocf_oku !== null && r.ocf_oku > 0 ? "val-pos" : r.ocf_oku !== null ? "val-neg" : "";
+
+    const gCapHtml = r.g_capped ? `<span class="cap-tag" title="${escapeHtml(r.g_cap_reason || "")}">上限</span>` : "";
+    const gRawSub = r.g_raw !== null ? `<span class="sub-tag">実績 ${fmtPct(r.g_raw, 1)}</span>` : "";
+    const opMetricSub =
+      r.op_metric_label !== "営業利益"
+        ? `<span class="sub-tag">${escapeHtml(r.op_metric_label)}</span>`
+        : `<span class="sub-tag">${r.consecutive_profitable_years}/${r.total_financial_years || "-"}期黒字</span>`;
+    const eqSub = r.equity_exempted ? `<span class="sub-tag">金融免除</span>` : "";
+    const ocfSub =
+      r.total_ocf_years > 0
+        ? `<span class="sub-tag">${r.consecutive_positive_ocf_years}/${r.total_ocf_years}期+</span>`
+        : "";
+    const statusHtml = r.passes_all
+      ? `<span class="badge-pass">✓ 合格</span>`
+      : `<span class="badge-fail">対象外</span><span class="fail-reason-text">${escapeHtml(r.fail_reasons.slice(0, 2).join(" / "))}</span>`;
+
+    // 1) Desktop Table Row
+    const tr = document.createElement("tr");
+    if (r.passes_all) tr.className = "row-pass";
+    tr.innerHTML = `
+      <td><span class="code-badge">${escapeHtml(r.short_code)}</span></td>
+      <td>
+        <div class="stock-name-cell">
+          <span class="stock-name">${escapeHtml(r.name)}</span>
+          <span class="stock-sector">${escapeHtml(r.sector)}</span>
+        </div>
+      </td>
+      <td class="num">${fmtYen(r.current_price)}</td>
+      <td class="num"><strong>${fmtYen(r.intrinsic_price)}</strong></td>
+      <td class="num ${mosCls}">${fmtPct(r.margin_of_safety, 1, true)}</td>
+      <td class="num ${upCls}">${fmtPct(r.upside_pct, 1, true)}</td>
+      <td class="num">${fmtPct(r.dividend_yield, 2)}<span class="sub-tag">${r.d0 !== null ? `¥${r.d0}` : ""}</span></td>
+      <td class="num">${fmtPct(r.g_used, 2)}${gCapHtml}${gRawSub}</td>
+      <td class="num">${fmtOku(r.op_income_oku)}${opMetricSub}</td>
+      <td class="num">${fmtPct(r.op_margin, 1)}</td>
+      <td class="num ${eqCls}">${fmtPct(r.equity_ratio, 1)}${eqSub}</td>
+      <td class="num ${payoutCls}">${fmtPct(r.payout_ratio, 1)}</td>
+      <td class="num ${ocfCls}">${fmtOku(r.ocf_oku)}${ocfSub}</td>
+      <td class="num">
+        <div class="score-bar-wrap">
+          <span>${r.score.toFixed(0)}</span>
+          <div class="score-bar"><div class="score-bar-fill" style="width:${Math.min(100, r.score)}%"></div></div>
+        </div>
+      </td>
+      <td>${statusHtml}</td>
+    `;
+    tr.addEventListener("click", () => openDrawer(r));
+    tbody.appendChild(tr);
+
+    // 2) Mobile Stock Card (<= 768px)
+    const card = document.createElement("article");
+    card.className = `stock-card${r.passes_all ? " card-pass" : ""}`;
+    card.innerHTML = `
+      <div class="sc-top">
+        <div class="sc-title-block">
+          <div class="sc-code-row">
+            <span class="code-badge">${escapeHtml(r.short_code)}</span>
+            <span class="stock-sector">${escapeHtml(r.sector)}</span>
+          </div>
+          <div class="sc-name">${escapeHtml(r.name)}</div>
+        </div>
+        <div class="sc-badges">
+          <span class="sc-score-pill">スコア ${r.score.toFixed(0)}</span>
+          ${r.passes_all ? `<span class="badge-pass">✓ 合格</span>` : `<span class="badge-fail">対象外</span>`}
+        </div>
+      </div>
+
+      <div class="sc-val-strip">
+        <div class="sc-prices">
+          <span class="sc-price-label">現在株価 → 理論株価 P*</span>
+          <span class="sc-price-main">${fmtYen(r.current_price)} → <strong>${fmtYen(r.intrinsic_price)}</strong></span>
+        </div>
+        <div class="sc-gap-box">
+          <div class="sc-gap-val ${mosCls}">${fmtPct(r.margin_of_safety, 1, true)}</div>
+          <div class="sc-gap-sub">理論乖離(上昇 ${fmtPct(r.upside_pct, 1, true)})</div>
+        </div>
+      </div>
+
+      <div class="sc-metrics-3">
+        <div class="sc-m-box">
+          <div class="sc-m-label">自己資本比率</div>
+          <div class="sc-m-val ${eqCls}">${fmtPct(r.equity_ratio, 1)}</div>
+          <div class="sc-m-sub">${r.equity_exempted ? "金融免除" : "財務安全性"}</div>
+        </div>
+        <div class="sc-m-box">
+          <div class="sc-m-label">配当性向</div>
+          <div class="sc-m-val ${payoutCls}">${fmtPct(r.payout_ratio, 1)}</div>
+          <div class="sc-m-sub">利回り ${fmtPct(r.dividend_yield, 2)}</div>
+        </div>
+        <div class="sc-m-box">
+          <div class="sc-m-label">営業CF</div>
+          <div class="sc-m-val ${ocfCls}">${fmtOku(r.ocf_oku)}</div>
+          <div class="sc-m-sub">${r.total_ocf_years ? `${r.consecutive_positive_ocf_years}/${r.total_ocf_years}期+` : "—"}</div>
+        </div>
+      </div>
+
+      <div class="sc-footer">
+        <span>営業利益率 ${fmtPct(r.op_margin, 1)} ・ 適用g ${fmtPct(r.g_used, 2)}${r.g_capped ? "(上限)" : ""}</span>
+        <span>詳細を見る ›</span>
+      </div>
+      ${!r.passes_all && r.fail_reasons.length ? `<div class="sc-fail-line">✕ ${escapeHtml(r.fail_reasons.slice(0, 2).join(" / "))}</div>` : ""}
+    `;
+    card.addEventListener("click", () => openDrawer(r));
+    cards.appendChild(card);
+  }
+}
+
+/* Interactive SVG Charts */
+function renderCharts() {
+  const container = el("chartContainer");
+  el("chartLegend").style.display = state.chartTab === "scatter" ? "flex" : "none";
+  if (state.chartTab === "scatter") {
+    renderScatterChart(container);
+  } else {
+    renderValuationBarChart(container);
+  }
+}
+
+function renderScatterChart(container) {
+  const params = readParamsFromUI();
+  const points = state.results.filter(
+    (r) => r.op_margin !== null && r.margin_of_safety !== null && r.margin_of_safety > -1.5 && r.margin_of_safety < 1.2
+  );
+
+  if (!points.length) {
+    container.innerHTML = `<div class="empty-state"><p>実データをスキャンすると「割安度 × 営業利益率」の分布が表示されます</p></div>`;
+    return;
+  }
+
+  const isNarrow = window.innerWidth <= 768;
+  const W = isNarrow ? 520 : 900;
+  const H = isNarrow ? 270 : 285;
+  const pad = { top: 20, right: 20, bottom: 40, left: 52 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top - pad.bottom;
+
+  const xVals = points.map((p) => p.op_margin * 100);
+  const yVals = points.map((p) => p.margin_of_safety * 100);
+  const xMin = Math.min(0, Math.floor(Math.min(...xVals) / 5) * 5);
+  const xMax = Math.max(25, Math.ceil(Math.max(...xVals, params.min_operating_margin * 100 + 5) / 5) * 5);
+  const yMin = Math.min(-30, Math.floor(Math.min(...yVals) / 10) * 10);
+  const yMax = Math.max(40, Math.ceil(Math.max(...yVals, params.min_margin_of_safety * 100 + 10) / 10) * 10);
+
+  const sx = (x) => pad.left + ((x - xMin) / (xMax - xMin || 1)) * plotW;
+  const sy = (y) => pad.top + plotH - ((y - yMin) / (yMax - yMin || 1)) * plotH;
+
+  const threshX = sx(params.min_operating_margin * 100);
+  const threshY = sy(params.min_margin_of_safety * 100);
+
+  let gridSvg = "";
+  for (let i = 0; i <= 5; i++) {
+    const xv = xMin + ((xMax - xMin) * i) / 5;
+    const gx = sx(xv);
+    gridSvg += `<line x1="${gx}" y1="${pad.top}" x2="${gx}" y2="${pad.top + plotH}" stroke="#e2e8f0" stroke-width="1"/>`;
+    gridSvg += `<text x="${gx}" y="${H - 20}" text-anchor="middle" font-size="11" fill="#64748b">${xv.toFixed(0)}%</text>`;
+  }
+  for (let i = 0; i <= 4; i++) {
+    const yv = yMin + ((yMax - yMin) * i) / 4;
+    const gy = sy(yv);
+    gridSvg += `<line x1="${pad.left}" y1="${gy}" x2="${pad.left + plotW}" y2="${gy}" stroke="#e2e8f0" stroke-width="1"/>`;
+    gridSvg += `<text x="${pad.left - 7}" y="${gy + 4}" text-anchor="end" font-size="11" fill="#64748b">${yv.toFixed(0)}%</text>`;
+  }
+
+  const qx = Math.max(pad.left, Math.min(pad.left + plotW, threshX));
+  const qy = Math.max(pad.top, Math.min(pad.top + plotH, threshY));
+  const quadSvg = `
+    <rect x="${qx}" y="${pad.top}" width="${Math.max(0, pad.left + plotW - qx)}" height="${Math.max(0, qy - pad.top)}" fill="rgba(16, 185, 129, 0.08)"/>
+    <line x1="${qx}" y1="${pad.top}" x2="${qx}" y2="${pad.top + plotH}" stroke="#059669" stroke-dasharray="4 4" stroke-width="1.3"/>
+    <line x1="${pad.left}" y1="${qy}" x2="${pad.left + plotW}" y2="${qy}" stroke="#059669" stroke-dasharray="4 4" stroke-width="1.3"/>
+    <text x="${pad.left + plotW - 6}" y="${pad.top + 14}" text-anchor="end" font-size="11" font-weight="700" fill="#059669">★ 割安 × 高収益</text>
+  `;
+
+  let dotsSvg = "";
+  let labeledPassCount = 0;
+  for (const p of points) {
+    const cx = sx(p.op_margin * 100);
+    const cy = sy(p.margin_of_safety * 100);
+    const rSize = p.op_income_oku ? Math.max(4.5, Math.min(11.5, 4.0 + Math.log10(Math.max(10, p.op_income_oku)) * 1.9)) : 5.5;
+    let color = "#94a3b8";
+    if (p.passes_all) color = "#059669";
+    else if (p.passes_valuation) color = "#d97706";
+    else if (p.passes_op && p.passes_health) color = "#3b82f6";
+
+    const showLabel = p.passes_all && labeledPassCount < (isNarrow ? 10 : 18);
+    if (showLabel) labeledPassCount += 1;
+
+    dotsSvg += `
+      <g class="scatter-pt" data-code="${escapeHtml(p.code)}" style="cursor:pointer">
+        <circle cx="${cx}" cy="${cy}" r="${rSize}" fill="${color}" fill-opacity="${p.passes_all ? 0.88 : 0.65}" stroke="#ffffff" stroke-width="1.2"/>
+        ${showLabel ? `<text x="${cx}" y="${cy - rSize - 3}" text-anchor="middle" font-size="10" font-weight="700" fill="#0f172a">${escapeHtml(p.name.slice(0, 6))}</text>` : ""}
+      </g>
+    `;
+  }
+
+  container.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}">
+      ${gridSvg}
+      ${quadSvg}
+      ${dotsSvg}
+      <text x="${pad.left + plotW / 2}" y="${H - 4}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#475569">営業利益率 (%)</text>
+      <text x="14" y="${pad.top + plotH / 2}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#475569" transform="rotate(-90 14 ${pad.top + plotH / 2})">割安度 (%)</text>
+    </svg>
+  `;
+
+  const tooltip = el("chartTooltip");
+  const byCode = Object.fromEntries(points.map((p) => [p.code, p]));
+  container.querySelectorAll(".scatter-pt").forEach((node) => {
+    const item = byCode[node.dataset.code];
+    node.addEventListener("mouseenter", (e) => {
+      tooltip.innerHTML = `
+        <strong>${escapeHtml(item.short_code)} ${escapeHtml(item.name)}</strong><br/>
+        現在値: ${fmtYen(item.current_price)} → 理論値: ${fmtYen(item.intrinsic_price)}<br/>
+        割安度: ${fmtPct(item.margin_of_safety, 1, true)} / 営業利益率: ${fmtPct(item.op_margin, 1)}<br/>
+        自己資本比率: ${fmtPct(item.equity_ratio, 1)} / 配当性向: ${fmtPct(item.payout_ratio, 1)}<br/>
+        営業CF: ${fmtOku(item.ocf_oku)}
+      `;
+      tooltip.classList.remove("hidden");
+      positionTooltip(e, tooltip, container);
+    });
+    node.addEventListener("mousemove", (e) => positionTooltip(e, tooltip, container));
+    node.addEventListener("mouseleave", () => tooltip.classList.add("hidden"));
+    node.addEventListener("click", () => openDrawer(item));
+  });
+}
+
+function renderValuationBarChart(container) {
+  let items = state.results.filter((r) => r.passes_all && r.intrinsic_price && r.current_price);
+  if (!items.length) {
+    items = state.results.filter((r) => r.intrinsic_price && r.current_price).slice(0, 10);
+  } else {
+    items = items.slice(0, 10);
+  }
+  if (!items.length) {
+    container.innerHTML = `<div class="empty-state"><p>比較チャートを表示できる銘柄がありません</p></div>`;
+    return;
+  }
+
+  const isNarrow = window.innerWidth <= 768;
+  const W = isNarrow ? 500 : 900;
+  const rowH = 28;
+  const pad = { top: 14, right: isNarrow ? 76 : 150, bottom: 20, left: isNarrow ? 125 : 165 };
+  const H = pad.top + pad.bottom + items.length * rowH;
+  const plotW = W - pad.left - pad.right;
+
+  const maxUpside = Math.max(30, ...items.map((x) => Math.max(0, (x.upside_pct || 0) * 100)));
+  const sx = (v) => pad.left + (Math.max(0, v) / maxUpside) * plotW;
+
+  let rowsSvg = "";
+  items.forEach((item, idx) => {
+    const y = pad.top + idx * rowH;
+    const up = (item.upside_pct || 0) * 100;
+    const bw = Math.max(3, sx(up) - pad.left);
+    const barColor = item.passes_all ? "#059669" : "#3b82f6";
+    const rightTxt = isNarrow
+      ? `+${up.toFixed(0)}%`
+      : `+${up.toFixed(1)}% (${fmtYen(item.current_price)} → ${fmtYen(item.intrinsic_price)})`;
+    rowsSvg += `
+      <g class="bar-row" data-code="${escapeHtml(item.code)}" style="cursor:pointer">
+        <text x="${pad.left - 8}" y="${y + 17}" text-anchor="end" font-size="11.5" font-weight="600" fill="#0f172a">${escapeHtml(item.short_code)} ${escapeHtml(item.name.slice(0, isNarrow ? 6 : 10))}</text>
+        <rect x="${pad.left}" y="${y + 5}" width="${plotW}" height="16" rx="4" fill="#f1f5f9"/>
+        <rect x="${pad.left}" y="${y + 5}" width="${bw}" height="16" rx="4" fill="${barColor}"/>
+        <text x="${pad.left + bw + 6}" y="${y + 17}" font-size="11.5" font-weight="700" fill="${barColor}">${rightTxt}</text>
+      </g>
+    `;
+  });
+
+  container.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${rowsSvg}</svg>`;
+
+  const byCode = Object.fromEntries(items.map((p) => [p.code, p]));
+  container.querySelectorAll(".bar-row").forEach((node) => {
+    node.addEventListener("click", () => openDrawer(byCode[node.dataset.code]));
+  });
+}
+
+function positionTooltip(e, tooltip, container) {
+  const rect = container.getBoundingClientRect();
+  let left = e.clientX - rect.left + 14;
+  let top = e.clientY - rect.top - 10;
+  if (left + 250 > rect.width) left = e.clientX - rect.left - 250;
+  if (top < 0) top = 6;
+  tooltip.style.left = `${left}px`;
+  tooltip.style.top = `${top}px`;
+}
+
+/* Stock Detail Drawer / Mobile Bottom Sheet */
+function openDrawer(r) {
+  el("drawerCode").textContent = r.short_code;
+  el("drawerSector").textContent = r.sector;
+  el("drawerName").textContent = r.name;
+  const srcBadge = el("drawerSourceBadge");
+  srcBadge.textContent = `Yahoo Finance (${r.fetched_at || "LIVE"})`;
+  srcBadge.className = "source-pill source-live";
+
+  const mosCls = r.margin_of_safety !== null && r.margin_of_safety > 0 ? "val-pos" : "val-neg";
+
+  const checksHtml = r.passes_all
+    ? `<div class="check-item check-ok">✓ ゴードン成長モデル・営業利益・財務健全性（自己資本比率 / 配当性向 / 営業CF）の全条件を満たしています。</div>`
+    : r.fail_reasons
+        .map((reason) => `<div class="check-item check-ng">✕ ${escapeHtml(reason)}</div>`)
+        .join("");
+
+  let sensHtml = `<p class="help-text">理論株価が算出できないため感応度表を表示できません。</p>`;
+  if (r.sensitivity && r.sensitivity.rows && r.sensitivity.rows.length) {
+    const gHeaders = r.sensitivity.g_values
+      .map((g, i) => `<th${i === 2 ? ' style="color:#2563eb"' : ""}>g=${(g * 100).toFixed(2)}%</th>`)
+      .join("");
+    const bodyRows = r.sensitivity.rows
+      .map((row, ri) => {
+        const tds = row.cells
+          .map((cell, ci) => {
+            const active = ri === 2 && ci === 2 ? " sens-active" : "";
+            if (cell.price === null) return `<td class="${active}">—</td>`;
+            const cls = cell.mos !== null && cell.mos > 0 ? "sens-under" : "sens-over";
+            return `<td class="${cls}${active}">¥${Math.round(cell.price).toLocaleString("ja-JP")}</td>`;
+          })
+          .join("");
+        return `<tr><th${ri === 2 ? ' style="color:#2563eb"' : ""}>r=${(row.r * 100).toFixed(2)}%</th>${tds}</tr>`;
+      })
+      .join("");
+    sensHtml = `
+      <div class="sens-scroll">
+        <table class="sens-table">
+          <thead><tr><th>r ＼ g</th>${gHeaders}</tr></thead>
+          <tbody>${bodyRows}</tbody>
+        </table>
+      </div>
+      <p class="help-text">緑＝現在株価(${fmtYen(r.current_price)})より割安。青枠が現在の設定値です。</p>
+    `;
+  }
+
+  el("drawerBody").innerHTML = `
+    <div class="detail-grid">
+      <div class="detail-stat">
+        <div class="detail-stat-label">現在株価 P</div>
+        <div class="detail-stat-val">${fmtYen(r.current_price)}</div>
+      </div>
+      <div class="detail-stat">
+        <div class="detail-stat-label">理論株価 P*</div>
+        <div class="detail-stat-val">${fmtYen(r.intrinsic_price)}</div>
+      </div>
+      <div class="detail-stat">
+        <div class="detail-stat-label">理論乖離（割安度）</div>
+        <div class="detail-stat-val ${mosCls}">${fmtPct(r.margin_of_safety, 1, true)}</div>
+      </div>
+    </div>
+
+    <div class="detail-section">
+      <h3>スクリーニング判定</h3>
+      <div class="check-list">${checksHtml}</div>
+    </div>
+
+    <div class="detail-section">
+      <h3>ゴードン成長モデル計算内訳</h3>
+      <div class="calc-breakdown">
+        <div class="calc-line"><span>基準年間配当 D<sub>0</sub>（${escapeHtml(r.d0_source)}）</span><strong>${fmtYen(r.d0)}（利回り ${fmtPct(r.dividend_yield, 2)}）</strong></div>
+        <div class="calc-line"><span>過去配当成長率 CAGR（${r.cagr_start_year || "-"}〜${r.cagr_end_year || "-"}年）</span><strong>${fmtPct(r.g_raw, 2)}</strong></div>
+        <div class="calc-line"><span>適用配当成長率 g</span><strong>${fmtPct(r.g_used, 2)} ${r.g_cap_reason ? `(${escapeHtml(r.g_cap_reason)})` : ""}</strong></div>
+        <div class="calc-line"><span>要求収益率 r / 市場織込 g</span><strong>r=${fmtPct(r.discount_rate, 2)} / 逆算g=${fmtPct(r.implied_g, 2)}</strong></div>
+        <div class="calc-line"><span>予想上昇余地（(P*−P)/P）</span><strong class="${mosCls}">${fmtPct(r.upside_pct, 1, true)}</strong></div>
+        <div class="calc-line"><span>参考バリュエーション</span><strong>PER ${r.per ?? "—"}倍 / PBR ${r.pbr ?? "—"}倍 / ROE ${fmtPct(r.roe, 1)}</strong></div>
+      </div>
+    </div>
+
+    <div class="detail-section">
+      <h3>財務健全性・キャッシュフロー</h3>
+      <div class="calc-breakdown">
+        <div class="calc-line"><span>自己資本比率（マスト指標）</span><strong>${fmtPct(r.equity_ratio, 1)}${r.equity_oku && r.total_assets_oku ? `（自己資本 ${fmtOku(r.equity_oku)} / 総資産 ${fmtOku(r.total_assets_oku)}）` : ""}</strong></div>
+        <div class="calc-line"><span>配当性向</span><strong>${fmtPct(r.payout_ratio, 1)}${r.eps !== null ? `（EPS ¥${r.eps}）` : ""}</strong></div>
+        <div class="calc-line"><span>直近 営業キャッシュフロー</span><strong>${fmtOku(r.ocf_oku)}（連続プラス ${r.consecutive_positive_ocf_years}/${r.total_ocf_years || "-"}期）</strong></div>
+        <div class="calc-line"><span>直近 フリーキャッシュフロー</span><strong>${fmtOku(r.fcf_oku)}</strong></div>
+        <div class="calc-line"><span>営業CF / 営業利益 倍率</span><strong>${r.ocf_to_op_ratio !== null ? `${r.ocf_to_op_ratio.toFixed(2)}倍` : "—"}</strong></div>
+      </div>
+    </div>
+
+    <div class="detail-section">
+      <h3>配当・営業利益・営業CFの推移</h3>
+      <div class="mini-charts-grid-3">
+        <div class="mini-chart-box">
+          <h4>年間配当金（円/株）</h4>
+          <div id="miniDivChart"></div>
+        </div>
+        <div class="mini-chart-box">
+          <h4>${escapeHtml(r.op_metric_label)}（億円）</h4>
+          <div id="miniOpChart"></div>
+        </div>
+        <div class="mini-chart-box">
+          <h4>営業CF推移（億円）</h4>
+          <div id="miniOcfChart"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="detail-section">
+      <h3>理論株価 感応度マトリクス（r × g）</h3>
+      ${sensHtml}
+    </div>
+  `;
+
+  renderMiniBarChart(
+    el("miniDivChart"),
+    (r.annual_dividends || []).slice(-6).map((d) => ({ label: String(d.year), value: d.amount })),
+    "#2563eb",
+    (v) => `¥${v >= 100 ? Math.round(v) : v.toFixed(1)}`
+  );
+
+  renderMiniBarChart(
+    el("miniOpChart"),
+    (r.financial_history || []).slice(-5).map((f) => ({
+      label: String(f.year),
+      value: f.operating_income !== null ? f.operating_income / 1e8 : 0,
+    })),
+    "#059669",
+    (v) => `${Math.round(v).toLocaleString("ja-JP")}`
+  );
+
+  renderMiniBarChart(
+    el("miniOcfChart"),
+    (r.cashflow_history || []).slice(-5).map((c) => ({
+      label: String(c.year),
+      value: c.operating_cf !== null ? c.operating_cf / 1e8 : 0,
+    })),
+    "#4f46e5",
+    (v) => `${Math.round(v).toLocaleString("ja-JP")}`
+  );
+
+  el("drawerBackdrop").classList.remove("hidden");
+  el("detailDrawer").classList.remove("hidden");
+  el("detailDrawer").setAttribute("aria-hidden", "false");
+  document.body.style.overflow = "hidden";
+}
+
+function renderMiniBarChart(container, data, color, fmtVal) {
+  if (!data.length) {
+    container.innerHTML = `<p class="help-text">データなし</p>`;
+    return;
+  }
+  const W = 320;
+  const H = 148;
+  const pad = { top: 24, right: 10, bottom: 26, left: 10 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top - pad.bottom;
+
+  const hasNeg = data.some((d) => d.value < 0);
+  const maxAbs = Math.max(1e-6, ...data.map((d) => Math.abs(d.value)));
+  const zeroY = hasNeg ? pad.top + plotH * 0.68 : pad.top + plotH;
+  const upH = zeroY - pad.top;
+  const downH = pad.top + plotH - zeroY;
+
+  const slot = plotW / data.length;
+  const bw = Math.min(34, slot * 0.56);
+
+  let bars = "";
+  if (hasNeg) {
+    bars += `<line x1="${pad.left}" y1="${zeroY}" x2="${W - pad.right}" y2="${zeroY}" stroke="#cbd5e1" stroke-width="1"/>`;
+  }
+
+  data.forEach((d, i) => {
+    const x = pad.left + i * slot + (slot - bw) / 2;
+    const isNeg = d.value < 0;
+    let y;
+    let bh;
+    let labelY;
+    if (isNeg) {
+      bh = Math.max(3, (Math.abs(d.value) / maxAbs) * downH);
+      y = zeroY;
+      labelY = Math.min(H - 18, zeroY + bh + 11);
+    } else {
+      bh = Math.max(3, (d.value / maxAbs) * upH);
+      y = zeroY - bh;
+      labelY = y - 5;
+    }
+    const fill = isNeg ? "#e11d48" : color;
+    bars += `
+      <rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="4" fill="${fill}"/>
+      <text x="${x + bw / 2}" y="${labelY}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${isNeg ? "#e11d48" : "#334155"}">${fmtVal(d.value)}</text>
+      <text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle" font-size="10.5" fill="#64748b">${escapeHtml(d.label)}</text>
+    `;
+  });
+
+  container.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${bars}</svg>`;
+}
+
+function closeDrawer() {
+  el("drawerBackdrop").classList.add("hidden");
+  el("detailDrawer").classList.add("hidden");
+  el("detailDrawer").setAttribute("aria-hidden", "true");
+  document.body.style.overflow = "";
+}
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+document.addEventListener("DOMContentLoaded", init);
