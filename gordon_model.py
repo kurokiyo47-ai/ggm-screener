@@ -70,8 +70,8 @@ class ScreeningParams:
     """User-configurable parameters for Gordon Growth + Operating Profit + Financial Health screening."""
 
     # Gordon Growth Model (DDM)
-    discount_rate: float = 0.07  # r (e.g., 7.0%)
-    g_cap: float = 0.035  # Upper cap for historical dividend trend g (e.g., 3.5%)
+    discount_rate: float = 0.085  # r (e.g., 8.5% conservative baseline)
+    g_cap: float = 0.02  # Upper cap for historical dividend trend g (e.g., 2.0%)
     g_years: int = 5  # Historical lookback window in years (3, 4, or 5)
     min_spread: float = 0.005  # Minimum r - g spread (0.5%) to avoid divergence
     min_margin_of_safety: float = 0.15  # Minimum (P* - P) / P* (e.g., 15%)
@@ -123,8 +123,8 @@ class ScreeningParams:
             return bool(val) if val is not None else default
 
         return cls(
-            discount_rate=max(0.01, min(0.30, _f("discount_rate", 0.07))),
-            g_cap=max(0.0, min(0.15, _f("g_cap", 0.035))),
+            discount_rate=max(0.01, min(0.30, _f("discount_rate", 0.085))),
+            g_cap=max(0.0, min(0.15, _f("g_cap", 0.02))),
             g_years=max(2, min(10, _i("g_years", 5))),
             min_spread=max(0.0025, min(0.05, _f("min_spread", 0.005))),
             min_margin_of_safety=max(-1.0, min(0.95, _f("min_margin_of_safety", 0.15))),

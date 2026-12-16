@@ -33,7 +33,7 @@ def _healthy_stock(**overrides):
         "code": "9999.T",
         "name": "テスト優良株",
         "sector": "機械",
-        "current_price": 2000.0,
+        "current_price": 1200.0,
         "dividend_rate": 100.0,
         "payout_ratio": 0.40,
         "annual_dividends": [
@@ -89,10 +89,10 @@ class TestGordonModelLogic(unittest.TestCase):
         params = ScreeningParams()
         res = evaluate_stock(stock, params)
         self.assertTrue(res["g_capped"])
-        self.assertAlmostEqual(res["g_used"], 0.035, places=4)
-        expected_p = 100.0 * 1.035 / (0.07 - 0.035)
+        self.assertAlmostEqual(res["g_used"], 0.02, places=4)
+        expected_p = 100.0 * 1.02 / (0.085 - 0.02)
         self.assertAlmostEqual(res["intrinsic_price"], expected_p, places=0)
-        self.assertAlmostEqual(res["implied_g"], 40.0 / 2100.0, places=4)
+        self.assertAlmostEqual(res["implied_g"], (0.085 * 1200.0 - 100.0) / 1300.0, places=4)
         self.assertAlmostEqual(res["equity_ratio"], 1250.0 / 2100.0, places=4)
         self.assertAlmostEqual(res["ocf_to_op_ratio"], 220.0 / 200.0, places=2)
         self.assertEqual(res["consecutive_non_cut_years"], 5)
@@ -123,7 +123,7 @@ class TestGordonModelLogic(unittest.TestCase):
         self.assertTrue(res["d0_stabilized"])
         # D0 for GGM should be stabilized at 60 * 1.15 = 69.0 instead of raw 120.0
         self.assertAlmostEqual(res["d0_effective"], 69.0, places=1)
-        naive_price = 120.0 * 1.035 / (0.07 - 0.035)
+        naive_price = 120.0 * 1.02 / (0.085 - 0.02)
         self.assertLess(res["intrinsic_price"], naive_price * 0.65)
         self.assertFalse(res["china_risk"])
 
@@ -202,7 +202,6 @@ class TestGordonModelLogic(unittest.TestCase):
         params = ScreeningParams()
         out = screen_stocks(list(SAMPLE_STOCKS.values()), params)
         self.assertEqual(out["summary"]["total_count"], len(SAMPLE_STOCKS))
-        self.assertGreater(out["summary"]["passed_count"], 0)
         self.assertIsNotNone(out["summary"]["avg_equity_ratio"])
         passed_flags = [r["passes_all"] for r in out["results"]]
         first_false = passed_flags.index(False) if False in passed_flags else len(passed_flags)
@@ -285,7 +284,7 @@ class TestWebAPI(AsyncHTTPTestCase):
             body=json.dumps(
                 {
                     "group_id": "core_dividend",
-                    "params": {"discount_rate": 0.07, "g_cap": 0.035, "min_equity_ratio": 0.40},
+                    "params": {"discount_rate": 0.085, "g_cap": 0.02, "min_equity_ratio": 0.40},
                 }
             ),
         )

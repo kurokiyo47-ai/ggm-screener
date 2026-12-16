@@ -1,5 +1,5 @@
 /* Lightweight PWA Service Worker for Gordon Growth Screener JP */
-const CACHE_NAME = "ggm-screener-v4";
+const CACHE_NAME = "ggm-screener-v5";
 const STATIC_ASSETS = [
   "/",
   "/manifest.json",

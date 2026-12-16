@@ -31,8 +31,8 @@ const state = {
 const QUICK_PRESETS = {
   default: {
     label: "デフォルト",
-    discount_rate: 0.07,
-    g_cap: 0.035,
+    discount_rate: 0.085,
+    g_cap: 0.02,
     g_years: 5,
     min_margin_of_safety: 0.15,
     exclude_dividend_cut: false,
@@ -52,8 +52,8 @@ const QUICK_PRESETS = {
   },
   ironclad: {
     label: "鉄壁高配当",
-    discount_rate: 0.07,
-    g_cap: 0.035,
+    discount_rate: 0.085,
+    g_cap: 0.02,
     g_years: 5,
     min_margin_of_safety: 0.10,
     exclude_dividend_cut: true,
@@ -73,8 +73,8 @@ const QUICK_PRESETS = {
   },
   cashflow: {
     label: "キャッシュ創出力重視",
-    discount_rate: 0.07,
-    g_cap: 0.035,
+    discount_rate: 0.085,
+    g_cap: 0.02,
     g_years: 5,
     min_margin_of_safety: 0.10,
     exclude_dividend_cut: false,
