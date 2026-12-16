@@ -28,9 +28,154 @@ const state = {
   aiEngine: { gemini_enabled: false, model: "ローカル分析エンジン" },
   chatHistory: [],
   chatSending: false,
+  favorites: {}, // { "7203.T": { ...stockSnapshot } } persisted in localStorage
+  drawerStock: null,
+  passcodeSig: null,
+  passcodeDigits: "",
   soundEnabled: localStorage.getItem("ggm_sound_enabled") !== "false",
   launchSoundPlayed: false,
 };
+
+const FAVORITES_STORAGE_KEY = "ggm_favorites_v1";
+const PASSCODE_STORAGE_KEY = "ggm_passcode_verified_sig";
+
+function loadFavorites() {
+  try {
+    const raw = localStorage.getItem(FAVORITES_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    state.favorites = parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    state.favorites = {};
+  }
+}
+
+function saveFavorites() {
+  try {
+    localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(state.favorites));
+  } catch {}
+  updateFavoritesTabCount();
+}
+
+function isFavorite(code) {
+  return Boolean(state.favorites && state.favorites[code]);
+}
+
+function toggleFavorite(stockObj, ev = null) {
+  if (ev) ev.stopPropagation();
+  const code = stockObj.code;
+  if (isFavorite(code)) {
+    delete state.favorites[code];
+    showToast(`お気に入りから削除: ${stockObj.short_code} ${stockObj.name}`);
+  } else {
+    state.favorites[code] = { ...stockObj, fav_saved_at: new Date().toISOString() };
+    showToast(`★ お気に入りに保存: ${stockObj.short_code} ${stockObj.name}`);
+  }
+  saveFavorites();
+  if (state.drawerStock && state.drawerStock.code === code) {
+    updateDrawerFavButton(code);
+  }
+  renderResults();
+}
+
+function syncFavoritesWithLiveResults() {
+  let changed = false;
+  for (const r of state.results) {
+    if (state.favorites[r.code]) {
+      state.favorites[r.code] = { ...r, fav_saved_at: state.favorites[r.code].fav_saved_at };
+      changed = true;
+    }
+  }
+  if (changed) saveFavorites();
+  else updateFavoritesTabCount();
+}
+
+function updateFavoritesTabCount() {
+  const tab = el("tabFavorites");
+  if (tab) {
+    tab.textContent = `★ お気に入り (${Object.keys(state.favorites).length})`;
+  }
+}
+
+/* =========================================================
+   4-DIGIT PASSCODE LOCK (DEVICE-REMEMBERED)
+   ========================================================= */
+function maybeShowPasscodeLock() {
+  if (!state.passcodeSig) return;
+  const savedSig = localStorage.getItem(PASSCODE_STORAGE_KEY);
+  if (savedSig === state.passcodeSig) {
+    return; // Already verified on this device!
+  }
+  state.passcodeDigits = "";
+  renderPasscodeDots();
+  el("passcodeError").classList.add("hidden");
+  el("passcodeOverlay").classList.remove("hidden");
+}
+
+function renderPasscodeDots() {
+  const dots = document.querySelectorAll("#passcodeDots .pc-dot");
+  dots.forEach((dot, idx) => {
+    dot.classList.toggle("filled", idx < state.passcodeDigits.length);
+  });
+}
+
+async function handlePasscodeDigit(digit) {
+  if (state.passcodeDigits.length >= 4) return;
+  state.passcodeDigits += String(digit);
+  el("passcodeError").classList.add("hidden");
+  renderPasscodeDots();
+
+  if (state.passcodeDigits.length === 4) {
+    const entered = state.passcodeDigits;
+    try {
+      const res = await fetch("/api/passcode/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ passcode: entered }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        localStorage.setItem(PASSCODE_STORAGE_KEY, data.sig || state.passcodeSig);
+        el("passcodeOverlay").classList.add("hidden");
+        showToast("ロックを解除しました（この端末を記憶しました）");
+        return;
+      }
+    } catch {}
+    // Incorrect passcode -> shake & clear
+    el("passcodeError").classList.remove("hidden");
+    const card = el("passcodeCard");
+    card.classList.remove("pc-shake");
+    void card.offsetWidth;
+    card.classList.add("pc-shake");
+    setTimeout(() => {
+      state.passcodeDigits = "";
+      renderPasscodeDots();
+    }, 360);
+  }
+}
+
+function bindPasscodeEvents() {
+  document.querySelectorAll(".pc-key[data-digit]").forEach((btn) => {
+    btn.addEventListener("click", () => handlePasscodeDigit(btn.dataset.digit));
+  });
+  el("btnPasscodeClear").addEventListener("click", () => {
+    state.passcodeDigits = "";
+    el("passcodeError").classList.add("hidden");
+    renderPasscodeDots();
+  });
+  el("btnPasscodeBack").addEventListener("click", () => {
+    state.passcodeDigits = state.passcodeDigits.slice(0, -1);
+    renderPasscodeDots();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (el("passcodeOverlay").classList.contains("hidden")) return;
+    if (/^[0-9]$/.test(e.key)) {
+      handlePasscodeDigit(e.key);
+    } else if (e.key === "Backspace") {
+      state.passcodeDigits = state.passcodeDigits.slice(0, -1);
+      renderPasscodeDots();
+    }
+  });
+}
 
 const QUICK_PRESETS = {
   default: {
@@ -245,12 +390,13 @@ function toggleSoundAndPreview() {
   }
 }
 
-/* Splash Screen Lifecycle (~1.5s then smooth fade-out) */
+/* Splash Screen Lifecycle (~1.5s then smooth fade-out -> passcode lock if unverified device) */
 function scheduleSplashDismiss() {
   const splash = el("splashOverlay");
   if (!splash) return;
   setTimeout(() => {
     splash.classList.add("splash-fade-out");
+    maybeShowPasscodeLock();
     setTimeout(() => {
       splash.style.display = "none";
     }, 500);
@@ -328,6 +474,9 @@ function readParamsFromUI() {
     require_ocf_ge_op: el("requireOcfGeOp").checked,
     exclude_china_risk: el("excludeChinaRisk").checked,
     require_5y_non_cut: el("require5yNonCut").checked,
+    exclude_high_payout_70: el("excludeHighPayout70").checked,
+    exclude_small_cap_100: el("excludeSmallCap100").checked,
+    require_low_volatility_22: el("requireLowVol22").checked,
   };
 }
 
@@ -450,6 +599,9 @@ function closeFilterSheet() {
 }
 
 async function init() {
+  loadFavorites();
+  bindPasscodeEvents();
+
   // 1) Launch splash fade timer & Web Audio coin sound immediately
   scheduleSplashDismiss();
   setupLaunchCoinSound();
@@ -468,8 +620,10 @@ async function init() {
     state.jpx = data.jpx || {};
     state.watchlist = data.watchlist || [];
     state.cache = data.cache || {};
+    state.passcodeSig = data.passcode_sig || null;
     state.aiEngine = data.ai_engine || { gemini_enabled: false, model: "ローカル分析エンジン" };
     updateChatEngineBadge();
+    updateFavoritesTabCount();
 
     if (state.jpx.loaded && (state.cache.cached_live_count || 0) > 60) {
       state.groupId = "tse_prime";
@@ -483,6 +637,11 @@ async function init() {
     bindEvents();
     initWelcomeChatMessage();
     await runScreen();
+
+    // If splash already finished before /api/presets resolved, trigger passcode check now
+    if (el("splashOverlay").classList.contains("splash-fade-out")) {
+      maybeShowPasscodeLock();
+    }
 
     // 3) Re-attach active scan OR immediately launch continuous background auto-scan if unfetched stocks remain
     if (data.active_job && !data.active_job.done) {
@@ -524,9 +683,14 @@ function bindEvents() {
     runScreen();
   });
 
-  // Top-bar quick toggles (China Risk & 5Y Non-Cut)
-  el("excludeChinaRisk").addEventListener("change", () => runScreen());
-  el("require5yNonCut").addEventListener("change", () => runScreen());
+  // Top-bar quick toggles (Volatility, Payout Risk, Liquidity, China Risk, 5Y Non-Cut)
+  ["requireLowVol22", "excludeHighPayout70", "excludeSmallCap100", "excludeChinaRisk", "require5yNonCut"].forEach((id) => {
+    el(id).addEventListener("change", () => runScreen());
+  });
+
+  el("btnDrawerFav").addEventListener("click", () => {
+    if (state.drawerStock) toggleFavorite(state.drawerStock);
+  });
 
   // Quick condition preset pills
   document.querySelectorAll(".preset-pill").forEach((btn) => {
@@ -770,6 +934,7 @@ async function runScreen(showSkeleton = false) {
     setSkeletonLoading(false);
   }
 
+  syncFavoritesWithLiveResults();
   renderHeaderStatus();
   renderCoverage();
   renderKPIs();
@@ -1124,17 +1289,43 @@ async function exportCsv() {
 }
 
 function getFilteredAndSortedResults() {
+  if (state.filterTab === "favorites") {
+    let favRows = Object.values(state.favorites || {});
+    if (state.searchQuery) {
+      const q = state.searchQuery;
+      favRows = favRows.filter(
+        (r) =>
+          (r.short_code || "").toLowerCase().includes(q) ||
+          (r.name || "").toLowerCase().includes(q) ||
+          (r.sector || "").toLowerCase().includes(q)
+      );
+    }
+    const key = state.sortKey;
+    const dir = state.sortDir === "asc" ? 1 : -1;
+    favRows.sort((a, b) => {
+      const va = a[key];
+      const vb = b[key];
+      if (va === null || va === undefined) return 1;
+      if (vb === null || vb === undefined) return -1;
+      if (typeof va === "string") return va.localeCompare(vb, "ja") * dir;
+      return (va - vb) * dir;
+    });
+    return favRows;
+  }
+
   let rows = state.results.slice();
   const excludeChina = el("excludeChinaRisk").checked;
   const req5y = el("require5yNonCut").checked;
+  const reqLowVol = el("requireLowVol22").checked;
+  const exHighPayout = el("excludeHighPayout70").checked;
+  const exSmallCap = el("excludeSmallCap100").checked;
 
-  // Apply top-bar display filters cleanly across ALL tabs (passed / all / val_only)
-  if (excludeChina) {
-    rows = rows.filter((r) => !r.china_risk);
-  }
-  if (req5y) {
-    rows = rows.filter((r) => r.no_cut_5y);
-  }
+  // Apply top-bar display filters cleanly across tabs
+  if (excludeChina) rows = rows.filter((r) => !r.china_risk);
+  if (req5y) rows = rows.filter((r) => r.no_cut_5y);
+  if (reqLowVol) rows = rows.filter((r) => r.annual_volatility === null || r.annual_volatility <= 0.22);
+  if (exHighPayout) rows = rows.filter((r) => !r.high_payout_risk);
+  if (exSmallCap) rows = rows.filter((r) => !r.small_cap_risk);
 
   if (state.filterTab === "passed") {
     rows = rows.filter((r) => r.passes_all);
@@ -1187,9 +1378,12 @@ function renderResults() {
   if (!allRows.length) {
     loadMoreWrap.classList.add("hidden");
     empty.classList.remove("hidden");
-    if ((state.coverage?.cached_live_in_universe || 0) === 0) {
+    if (state.filterTab === "favorites") {
+      emptyText.textContent = "お気に入り銘柄はまだありません。気になる銘柄の「☆」をタップするとこの端末に永続保存されます。";
+      emptyBtn.classList.add("hidden");
+    } else if ((state.coverage?.cached_live_in_universe || 0) === 0) {
       emptyText.textContent = state.fetchJobId
-        ? "初回スキャンを自動実行しています。取得できた銘柄から順に表示されます..."
+        ? "初回スキャンを自動実行しています。主力・高流動性銘柄から順に表示されます..."
         : "まだ実データが取得されていません。下のボタンからYahoo Financeの実データスキャンを開始してください。";
       emptyBtn.classList.toggle("hidden", Boolean(state.fetchJobId));
     } else {
@@ -1248,6 +1442,17 @@ function renderResults() {
     const spikeBadge = r.single_year_div_spike
       ? `<span class="badge-spike" title="直近配当が前年比 ${fmtPct(r.single_year_div_spike_pct, 0, true)} 急増（理論株価はトレンド安定化済）">単年急増注意</span>`
       : "";
+    const highPayoutBadge = r.high_payout_risk
+      ? `<span class="badge-highpayout" title="配当性向70%以上（減配リスク注意）">高配当性向注意</span>`
+      : "";
+    const volBadge = r.low_volatility
+      ? `<span class="badge-lowvol" title="年率標準偏差 18%以下">低ボラ安定</span>`
+      : r.high_volatility
+        ? `<span class="badge-highvol" title="年率標準偏差 25%超">値動き荒い注意</span>`
+        : "";
+    const volCls = r.low_volatility ? "val-pos" : r.high_volatility ? "val-neg" : "";
+    const favActive = isFavorite(r.code);
+
     const nonCutText = r.consecutive_non_cut_years > 0 ? `非減配 ${r.consecutive_non_cut_years}年` : "直近減配あり";
     const nonCutBadge =
       r.consecutive_non_cut_years >= 5
@@ -1258,16 +1463,19 @@ function renderResults() {
     const statusBadgesHtml = `
       <div class="badge-row">
         ${r.passes_all ? `<span class="badge-pass">✓ 合格</span>` : `<span class="badge-fail">対象外</span>`}
+        ${volBadge}
+        ${highPayoutBadge}
         ${chinaBadge}
         ${spikeBadge}
       </div>
-      ${!r.passes_all && r.fail_reasons.length ? `<span class="fail-reason-text">${escapeHtml(r.fail_reasons.slice(0, 2).join(" / "))}</span>` : ""}
+      ${!r.passes_all && r.fail_reasons && r.fail_reasons.length ? `<span class="fail-reason-text">${escapeHtml(r.fail_reasons.slice(0, 2).join(" / "))}</span>` : ""}
     `;
 
     // 1) Desktop Table Row
     const tr = document.createElement("tr");
     if (r.passes_all) tr.className = "row-pass";
     tr.innerHTML = `
+      <td><button type="button" class="btn-star${favActive ? " is-fav" : ""}" data-fav-btn title="お気に入り登録">${favActive ? "★" : "☆"}</button></td>
       <td><span class="code-badge">${escapeHtml(r.short_code)}</span></td>
       <td>
         <div class="stock-name-cell">
@@ -1278,6 +1486,7 @@ function renderResults() {
       <td class="num">${fmtYen(r.current_price)}</td>
       <td class="num"><strong>${fmtYen(r.intrinsic_price)}</strong>${r.d0_stabilized ? `<span class="sub-tag">急増補正済</span>` : ""}</td>
       <td class="num ${mosCls}">${fmtPct(r.margin_of_safety, 1, true)}<span class="sub-tag">上昇 ${fmtPct(r.upside_pct, 0, true)}</span></td>
+      <td class="num ${volCls}">${fmtPct(r.annual_volatility, 1)}${volBadge ? `<span class="sub-tag">${r.low_volatility ? "低ボラ" : "値動き荒い"}</span>` : ""}</td>
       <td class="num">${fmtPct(r.dividend_yield, 2)}<span class="sub-tag">${r.d0 !== null ? `¥${r.d0}` : ""}</span></td>
       <td class="num">${nonCutBadge}<span class="div-trend-str">${escapeHtml(r.div_trend_5y_str || "—")}</span></td>
       <td class="num">${fmtPct(r.g_used, 2)}${gCapHtml}${gRawSub}</td>
@@ -1294,6 +1503,7 @@ function renderResults() {
       </td>
       <td>${statusBadgesHtml}</td>
     `;
+    tr.querySelector("[data-fav-btn]").addEventListener("click", (ev) => toggleFavorite(r, ev));
     tr.addEventListener("click", () => openDrawer(r));
     tbody.appendChild(tr);
 
@@ -1301,8 +1511,8 @@ function renderResults() {
     const card = document.createElement("article");
     card.className = `stock-card${r.passes_all ? " card-pass" : ""}`;
     const warnRowHtml =
-      chinaBadge || spikeBadge
-        ? `<div class="sc-warn-row">${chinaBadge}${spikeBadge}</div>`
+      volBadge || highPayoutBadge || chinaBadge || spikeBadge
+        ? `<div class="sc-warn-row">${volBadge}${highPayoutBadge}${chinaBadge}${spikeBadge}</div>`
         : "";
     card.innerHTML = `
       <div class="sc-top">
@@ -1316,7 +1526,10 @@ function renderResults() {
           </div>
         </div>
         <div class="sc-badges">
-          <span class="sc-score-pill">スコア ${r.score.toFixed(0)}</span>
+          <div class="sc-badges-top-row">
+            <span class="sc-score-pill">スコア ${r.score.toFixed(0)}</span>
+            <button type="button" class="btn-star${favActive ? " is-fav" : ""}" data-fav-btn aria-label="お気に入り">${favActive ? "★" : "☆"}</button>
+          </div>
           ${r.passes_all ? `<span class="badge-pass">✓ 合格</span>` : `<span class="badge-fail">対象外</span>`}
         </div>
       </div>
@@ -1353,16 +1566,17 @@ function renderResults() {
       </div>
 
       <div class="sc-div-strip">
-        <span><strong>${nonCutText}</strong></span>
-        <span class="div-trend-str">5年配当: ${escapeHtml(r.div_trend_5y_str || "—")}</span>
+        <span><strong>標準偏差(年率): <span class="${volCls}">${fmtPct(r.annual_volatility, 1)}</span></strong></span>
+        <span class="div-trend-str">${nonCutText}・${escapeHtml(r.div_trend_5y_str || "—")}</span>
       </div>
 
       <div class="sc-footer">
-        <span>営業利益率 ${fmtPct(r.op_margin, 1)} ・ 適用g ${fmtPct(r.g_used, 2)}${r.g_capped ? "(上限)" : ""}</span>
+        <span>営業利益率 ${fmtPct(r.op_margin, 1)} ・ 時価総額 ${fmtOku(r.market_cap_oku)}</span>
         <span>詳細を見る ›</span>
       </div>
-      ${!r.passes_all && r.fail_reasons.length ? `<div class="sc-fail-line">✕ ${escapeHtml(r.fail_reasons.slice(0, 2).join(" / "))}</div>` : ""}
+      ${!r.passes_all && r.fail_reasons && r.fail_reasons.length ? `<div class="sc-fail-line">✕ ${escapeHtml(r.fail_reasons.slice(0, 2).join(" / "))}</div>` : ""}
     `;
+    card.querySelector("[data-fav-btn]").addEventListener("click", (ev) => toggleFavorite(r, ev));
     card.addEventListener("click", () => openDrawer(r));
     cards.appendChild(card);
   }
@@ -1554,7 +1768,17 @@ function positionTooltip(e, tooltip, container) {
 }
 
 /* Stock Detail Drawer / Mobile Bottom Sheet */
+function updateDrawerFavButton(code) {
+  const btn = el("btnDrawerFav");
+  if (!btn) return;
+  const fav = isFavorite(code);
+  btn.textContent = fav ? "★ お気に入り済" : "☆ お気に入り";
+  btn.classList.toggle("is-fav", fav);
+}
+
 function openDrawer(r) {
+  state.drawerStock = r;
+  updateDrawerFavButton(r.code);
   el("drawerCode").textContent = r.short_code;
   el("drawerSector").textContent = r.sector;
   el("drawerName").textContent = r.name;
@@ -1563,14 +1787,26 @@ function openDrawer(r) {
   srcBadge.className = "source-pill source-live";
 
   const mosCls = r.margin_of_safety !== null && r.margin_of_safety > 0 ? "val-pos" : "val-neg";
+  const volCls = r.low_volatility ? "val-pos" : r.high_volatility ? "val-neg" : "";
   const googleUrl = chinaGoogleSearchUrl(r.name);
+  const kabutanUrl = `https://kabutan.jp/stock/?code=${encodeURIComponent(r.short_code)}`;
+  const yahooUrl = `https://finance.yahoo.co.jp/quote/${encodeURIComponent(r.short_code)}.T`;
 
   let checksHtml = r.passes_all
     ? `<div class="check-item check-ok">✓ ゴードン成長モデル・営業利益・財務健全性の全条件を満たしています。</div>`
-    : r.fail_reasons
+    : (r.fail_reasons || [])
         .map((reason) => `<div class="check-item check-ng">✕ ${escapeHtml(reason)}</div>`)
         .join("");
 
+  if (r.low_volatility) {
+    checksHtml += `<div class="check-item check-ok">★ 低ボラ安定（標準偏差(年率) ${fmtPct(r.annual_volatility, 1)} ≦ 18%）：値動きが落ち着いた安定銘柄です。</div>`;
+  }
+  if (r.high_volatility) {
+    checksHtml += `<div class="check-item check-warn">⚠ 値動き荒い注意（標準偏差(年率) ${fmtPct(r.annual_volatility, 1)} ＞ 25%）：株価変動が大きいためポジションサイズにご注意ください。</div>`;
+  }
+  if (r.high_payout_risk) {
+    checksHtml += `<div class="check-item check-warn">⚠ 高配当性向注意（配当性向 ${fmtPct(r.payout_ratio, 1)} ≧ 70%）：業績悪化時の減配リスクに注意してください。</div>`;
+  }
   if (r.china_risk) {
     checksHtml += `<div class="check-item check-warn">⚠ 外需・中国注意（${escapeHtml(r.china_risk_reason || "外需業種")}）：中国景気・輸出規制の影響を確認してください。</div>`;
   }
@@ -1624,16 +1860,20 @@ function openDrawer(r) {
     </div>
 
     <div class="detail-section">
-      <h3>スクリーニング判定・リスク注意</h3>
+      <h3>スクリーニング判定・外部サイト1タップ連携</h3>
       <div class="check-list">${checksHtml}</div>
-      <a class="china-search-cta" href="${googleUrl}" target="_blank" rel="noopener noreferrer">
-        🔍 Googleで「${escapeHtml(r.name)} 中国 売上比率」を調べる ↗
-      </a>
+      <div class="ext-links-grid">
+        <a class="ext-site-btn" href="${kabutanUrl}" target="_blank" rel="noopener noreferrer">📊 株探（かぶたん）で決算を見る ↗</a>
+        <a class="ext-site-btn" href="${yahooUrl}" target="_blank" rel="noopener noreferrer">📈 Yahoo!ファイナンスでチャートを見る ↗</a>
+        <a class="ext-site-btn" href="${googleUrl}" target="_blank" rel="noopener noreferrer">🔍 中国売上比率をGoogle検索 ↗</a>
+      </div>
     </div>
 
     <div class="detail-section">
-      <h3>配当履歴チェック・ゴードン成長モデル内訳</h3>
+      <h3>値動きの安定性（標準偏差）・配当履歴・理論株価内訳</h3>
       <div class="calc-breakdown">
+        <div class="calc-line"><span>標準偏差（年率ボラティリティ）</span><strong class="${volCls}">${fmtPct(r.annual_volatility, 1)}${r.low_volatility ? "（低ボラ安定）" : r.high_volatility ? "（値動き荒い注意）" : ""}</strong></div>
+        <div class="calc-line"><span>時価総額</span><strong>${fmtOku(r.market_cap_oku)}</strong></div>
         <div class="calc-line"><span>非減配年数（最大10年）</span><strong>${r.consecutive_non_cut_years}年連続（取得履歴 ${r.div_history_years || 0}年分）</strong></div>
         <div class="calc-line"><span>過去5年間の年間配当推移</span><strong class="div-trend-str">${escapeHtml(r.div_trend_5y_str || "—")}</strong></div>
         <div class="calc-line"><span>年間配当 D<sub>0</sub>（${escapeHtml(r.d0_source)}）</span><strong>${fmtYen(r.d0)}${r.d0_stabilized ? ` → 理論計算用 ${fmtYen(r.d0_effective)}（単年急増補正）` : ""}</strong></div>

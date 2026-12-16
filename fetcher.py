@@ -25,7 +25,8 @@ DATA_DIR = Path(os.environ.get("DATA_DIR") or (Path(__file__).parent / "data"))
 WATCHLIST_PATH = DATA_DIR / "watchlist.json"
 
 DEFAULT_CACHE_TTL_DAYS = 7.0
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+READ_MIN_SCHEMA_VERSION = 2
 
 JPX_UNIVERSE_IDS = {
     "tse_prime",
@@ -151,7 +152,7 @@ class StorageManager:
                 seen.add(c)
                 unique_codes.append(c)
 
-        cached_map = self.db.get_many(unique_codes, min_schema_version=SCHEMA_VERSION)
+        cached_map = self.db.get_many(unique_codes, min_schema_version=READ_MIN_SCHEMA_VERSION)
 
         results: List[Dict[str, Any]] = []
         live_count = 0
@@ -180,10 +181,10 @@ class StorageManager:
         return results, coverage
 
     def cache_stats(self) -> Dict[str, Any]:
-        return self.db.stats(min_schema_version=SCHEMA_VERSION)
+        return self.db.stats(min_schema_version=READ_MIN_SCHEMA_VERSION)
 
     def get_cache_age_hours(self) -> Optional[float]:
-        st = self.db.stats(min_schema_version=SCHEMA_VERSION)
+        st = self.db.stats(min_schema_version=READ_MIN_SCHEMA_VERSION)
         if not st.get("cached_live_count") or not st.get("latest_ts"):
             return None
         return round((time.time() - float(st["latest_ts"])) / 3600.0, 2)
@@ -226,14 +227,26 @@ def fetch_single_ticker_yfinance(
         except Exception as exc:
             if _is_rate_limit_error(exc):
                 raise
-    if price is None:
-        try:
-            hist = ticker.history(period="5d")
-            if hist is not None and not hist.empty and "Close" in hist.columns:
-                price = _safe_float(hist["Close"].dropna().iloc[-1])
-        except Exception as exc:
-            if _is_rate_limit_error(exc):
-                raise
+    # 1-year daily close history -> Annualized Volatility (std of daily returns * sqrt(245)) + price fallback
+    annual_volatility: Optional[float] = None
+    volatility_days: int = 0
+    try:
+        hist_1y = ticker.history(period="1y", interval="1d", auto_adjust=True)
+        if hist_1y is not None and not hist_1y.empty and "Close" in hist_1y.columns:
+            closes = hist_1y["Close"].dropna()
+            if price is None and not closes.empty:
+                price = _safe_float(closes.iloc[-1])
+            if len(closes) >= 21:
+                daily_returns = closes.pct_change().dropna()
+                daily_returns = daily_returns[daily_returns.abs() < 0.8]  # filter corrupted ticks
+                if len(daily_returns) >= 20:
+                    std_daily = _safe_float(daily_returns.std(ddof=1))
+                    if std_daily is not None and std_daily >= 0:
+                        annual_volatility = round(std_daily * math.sqrt(245.0), 4)
+                        volatility_days = int(len(daily_returns))
+    except Exception as exc:
+        if _is_rate_limit_error(exc):
+            raise
 
     div_events: List[Dict[str, Any]] = []
     try:
@@ -406,6 +419,8 @@ def fetch_single_ticker_yfinance(
         "eps": eps,
         "equity_ratio": latest_equity_ratio,
         "payout_ratio": payout_ratio,
+        "annual_volatility": annual_volatility,
+        "volatility_days": volatility_days,
         "operating_margin_info": _safe_float(info.get("operatingMargins")),
         "annual_dividends": annual_dividends,
         "financial_history": financial_history,

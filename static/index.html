@@ -70,6 +70,36 @@
     </div>
   </div>
 
+  <!-- 4-Digit Passcode Lock Modal (Shown right after splash if device not yet verified) -->
+  <div id="passcodeOverlay" class="passcode-overlay hidden" role="dialog" aria-modal="true" aria-label="パスコードロック">
+    <div class="passcode-card" id="passcodeCard">
+      <img src="/static/icons/icon-180.png" alt="GGM" class="passcode-icon" />
+      <h2 class="passcode-title">パスコードを入力</h2>
+      <p class="passcode-sub">4桁のパスコードでロックを解除（この端末は次回から自動スキップ）</p>
+      <div class="passcode-dots" id="passcodeDots" aria-label="入力桁数">
+        <span class="pc-dot"></span>
+        <span class="pc-dot"></span>
+        <span class="pc-dot"></span>
+        <span class="pc-dot"></span>
+      </div>
+      <div id="passcodeError" class="passcode-error hidden">パスコードが正しくありません</div>
+      <div class="passcode-keypad">
+        <button type="button" class="pc-key" data-digit="1">1</button>
+        <button type="button" class="pc-key" data-digit="2">2</button>
+        <button type="button" class="pc-key" data-digit="3">3</button>
+        <button type="button" class="pc-key" data-digit="4">4</button>
+        <button type="button" class="pc-key" data-digit="5">5</button>
+        <button type="button" class="pc-key" data-digit="6">6</button>
+        <button type="button" class="pc-key" data-digit="7">7</button>
+        <button type="button" class="pc-key" data-digit="8">8</button>
+        <button type="button" class="pc-key" data-digit="9">9</button>
+        <button type="button" class="pc-key pc-key-fn" id="btnPasscodeClear">クリア</button>
+        <button type="button" class="pc-key" data-digit="0">0</button>
+        <button type="button" class="pc-key pc-key-fn" id="btnPasscodeBack">⌫</button>
+      </div>
+    </div>
+  </div>
+
   <header class="topbar">
     <div class="topbar-left">
       <img src="/static/icons/icon-180.png" alt="GGM" class="brand-icon-img" />
@@ -411,6 +441,18 @@
           </div>
         </div>
         <div class="quick-toggle-row">
+          <label class="quick-switch-chip" for="requireLowVol22">
+            <input type="checkbox" id="requireLowVol22" checked />
+            <span>値動き安定のみ（年率標準偏差 22%以下）</span>
+          </label>
+          <label class="quick-switch-chip" for="excludeHighPayout70">
+            <input type="checkbox" id="excludeHighPayout70" checked />
+            <span>減配リスク除外（配当性向 70%以上を除外）</span>
+          </label>
+          <label class="quick-switch-chip" for="excludeSmallCap100">
+            <input type="checkbox" id="excludeSmallCap100" checked />
+            <span>超小型・低流動性株を除外（時価総額 100億円未満）</span>
+          </label>
           <label class="quick-switch-chip" for="excludeChinaRisk">
             <input type="checkbox" id="excludeChinaRisk" />
             <span>内需中心のみ表示（中国関連注意を除外）</span>
@@ -486,10 +528,12 @@
             <button class="tab-btn active" data-filter-tab="passed" id="tabPassed">合格 (0)</button>
             <button class="tab-btn" data-filter-tab="all" id="tabAll">全取得済 (0)</button>
             <button class="tab-btn" data-filter-tab="val_only" id="tabValOnly">割安のみ (0)</button>
+            <button class="tab-btn" data-filter-tab="favorites" id="tabFavorites">★ お気に入り (0)</button>
           </div>
           <div class="table-right-controls">
             <select id="mobileSortSelect" class="select-input mobile-only" aria-label="並び替え">
               <option value="margin_of_safety:desc">並び順: 割安度が高い順</option>
+              <option value="annual_volatility:asc">並び順: 標準偏差が低い順（安定順）</option>
               <option value="score:desc">並び順: 総合スコア順</option>
               <option value="consecutive_non_cut_years:desc">並び順: 非減配年数が長い順</option>
               <option value="equity_ratio:desc">並び順: 自己資本比率順</option>
@@ -513,11 +557,13 @@
           <table class="data-table" id="resultsTable">
             <thead>
               <tr>
+                <th style="width:36px">★</th>
                 <th data-sort="short_code">コード</th>
                 <th data-sort="name">銘柄名（タップで中国売上検索）</th>
                 <th class="num" data-sort="current_price">現在株価</th>
                 <th class="num" data-sort="intrinsic_price">理論株価 P*</th>
                 <th class="num" data-sort="margin_of_safety">割安度</th>
+                <th class="num" data-sort="annual_volatility">標準偏差(年率)</th>
                 <th class="num" data-sort="dividend_yield">配当利回り</th>
                 <th class="num" data-sort="consecutive_non_cut_years">非減配 / 5年配当推移</th>
                 <th class="num" data-sort="g_used">成長率 g</th>
@@ -598,6 +644,7 @@
     <div class="chat-quick-chips" aria-label="ワンタップ質問">
       <button class="chat-chip" data-q="おすすめ3銘柄は？">おすすめ3銘柄は？</button>
       <button class="chat-chip" data-q="高配当で安全な株は？">高配当で安全な株は？</button>
+      <button class="chat-chip" data-q="低ボラ安定株は？">低ボラ安定株は？</button>
       <button class="chat-chip" data-q="割安度トップ5">割安度トップ5</button>
       <button class="chat-chip" data-q="内需株だけ教えて">内需株だけ教えて</button>
       <button class="chat-chip" data-q="過去5年減配なしは？">過去5年減配なしは？</button>
@@ -629,7 +676,10 @@
         </div>
         <h2 id="drawerName" class="drawer-title">銘柄名</h2>
       </div>
-      <button id="btnCloseDrawer" class="btn-close" aria-label="閉じる">✕</button>
+      <div class="drawer-header-actions">
+        <button id="btnDrawerFav" class="btn-fav-header" aria-label="お気に入り切替">☆ お気に入り</button>
+        <button id="btnCloseDrawer" class="btn-close" aria-label="閉じる">✕</button>
+      </div>
     </div>
     <div id="drawerBody" class="drawer-body"></div>
   </aside>

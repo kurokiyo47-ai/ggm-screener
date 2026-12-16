@@ -16,7 +16,7 @@ import pandas as pd
 import requests
 from bs4 import BeautifulSoup
 
-from presets import PRESET_STOCKS, normalize_jp_ticker
+from presets import PRESET_BY_CODE, PRESET_STOCKS, normalize_jp_ticker
 
 BUNDLED_DATA_DIR = Path(__file__).parent / "data"
 DATA_DIR = Path(os.environ.get("DATA_DIR") or BUNDLED_DATA_DIR)
@@ -37,6 +37,29 @@ MARKET_ID_MAP = {
 }
 
 LARGE_MID_SCALES = {"TOPIX Core30", "TOPIX Large70", "TOPIX Mid400"}
+
+SCALE_PRIORITY = {
+    "TOPIX Core30": 1,
+    "TOPIX Large70": 2,
+    "TOPIX Mid400": 3,
+    "TOPIX Small 1": 4,
+    "TOPIX Small 2": 5,
+}
+
+MARKET_PRIORITY = {
+    "tse_prime": 0,
+    "tse_standard": 10,
+    "tse_growth": 20,
+}
+
+
+def liquidity_priority_key(stock: Dict[str, str]) -> Tuple[int, int, str]:
+    """Sort high-liquidity flagship & large/mid-cap TSE stocks ahead of micro-caps for fast first-batch hits."""
+    code = stock.get("code", "")
+    is_flagship = 0 if code in PRESET_BY_CODE else 1
+    m_prio = MARKET_PRIORITY.get(stock.get("market_id", ""), 30)
+    s_prio = SCALE_PRIORITY.get(stock.get("scale", ""), 8)
+    return (is_flagship, m_prio + s_prio, stock.get("short_code", code))
 
 HTTP_HEADERS = {
     "User-Agent": (
@@ -283,7 +306,19 @@ class JPXMasterManager:
 
         if sector_filter and sector_filter != "ALL":
             rows = [s for s in rows if s.get("sector") == sector_filter]
+        rows = sorted(rows, key=liquidity_priority_key)
         return [s["code"] for s in rows]
+
+    def sort_codes_by_priority(self, codes: List[str]) -> List[str]:
+        """Order arbitrary ticker codes so high-liquidity Prime/TOPIX Core/Large/Mid stocks scan first."""
+        def _key(code: str) -> Tuple[int, int, str]:
+            info = self._by_code.get(code)
+            if info:
+                return liquidity_priority_key(info)
+            is_flagship = 0 if code in PRESET_BY_CODE else 1
+            return (is_flagship, 25, code)
+
+        return sorted(codes, key=_key)
 
     def get_all_sectors(self) -> List[str]:
         if self._meta["sectors"]:

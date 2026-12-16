@@ -36,6 +36,12 @@ def _fmt_oku(v: Optional[float]) -> str:
 
 def _risk_tags(r: Dict[str, Any]) -> str:
     tags: List[str] = []
+    if r.get("low_volatility"):
+        tags.append("★低ボラ安定")
+    if r.get("high_volatility"):
+        tags.append("⚠値動き荒い注意")
+    if r.get("high_payout_risk"):
+        tags.append("⚠高配当性向注意(70%以上)")
     if r.get("china_risk"):
         tags.append(f"⚠外需・中国注意({r.get('china_risk_reason') or r.get('sector')})")
     if r.get("single_year_div_spike"):
@@ -47,12 +53,13 @@ def _risk_tags(r: Dict[str, Any]) -> str:
 
 def _format_stock_card_text(idx: int, r: Dict[str, Any]) -> str:
     status = "合格" if r.get("passes_all") else "参考"
+    vol_str = _fmt_pct(r.get("annual_volatility"), 1)
     lines = [
         f"{idx}. 【{r['short_code']}】{r['name']}（{r['sector']}・{status}・スコア {r['score']:.0f}）",
         f"   株価 {_fmt_yen(r.get('current_price'))} → 理論株価 {_fmt_yen(r.get('intrinsic_price'))}（割安度 {_fmt_pct(r.get('margin_of_safety'), 1, True)}）",
-        f"   配当利回り {_fmt_pct(r.get('dividend_yield'), 2)} / 非減配 {r.get('consecutive_non_cut_years', 0)}年 / 5年推移 {r.get('div_trend_5y_str') or '—'}",
+        f"   配当利回り {_fmt_pct(r.get('dividend_yield'), 2)} / 非減配 {r.get('consecutive_non_cut_years', 0)}年 / 標準偏差(年率) {vol_str}",
         f"   営業利益率 {_fmt_pct(r.get('op_margin'), 1)} / 自己資本比率 {_fmt_pct(r.get('equity_ratio'), 1)} / 配当性向 {_fmt_pct(r.get('payout_ratio'), 1)} / 営業CF {_fmt_oku(r.get('ocf_oku'))}",
-        f"   注意点: {_risk_tags(r)}",
+        f"   評価・注意: {_risk_tags(r)}",
     ]
     return "\n".join(lines)
 
@@ -69,9 +76,10 @@ def _format_single_diagnosis(r: Dict[str, Any]) -> str:
         f"・年間配当 D0: {_fmt_yen(r.get('d0'))}（利回り {_fmt_pct(r.get('dividend_yield'), 2)}）",
         f"・適用成長率 g: {_fmt_pct(r.get('g_used'), 2)}（過去トレンド {_fmt_pct(r.get('g_raw'), 2)} / 割引率 r={_fmt_pct(r.get('discount_rate'), 2)}）",
         "",
-        "■ 配当の安定性",
+        "■ 値動きの安定性・配当履歴",
+        f"・標準偏差（年率ボラティリティ）: {_fmt_pct(r.get('annual_volatility'), 1)}（{'低ボラ安定' if r.get('low_volatility') else '値動き荒い注意' if r.get('high_volatility') else '標準水準'}）",
         f"・連続非減配年数: {r.get('consecutive_non_cut_years', 0)}年（過去5年: {r.get('div_trend_5y_str') or '—'}）",
-        f"・配当性向: {_fmt_pct(r.get('payout_ratio'), 1)}",
+        f"・配当性向: {_fmt_pct(r.get('payout_ratio'), 1)} / 時価総額: {_fmt_oku(r.get('market_cap_oku'))}",
         "",
         "■ 収益力・財務安全性",
         f"・営業利益: {_fmt_oku(r.get('op_income_oku'))}（利益率 {_fmt_pct(r.get('op_margin'), 1)} / 連続黒字 {r.get('consecutive_profitable_years', 0)}期）",
@@ -185,7 +193,47 @@ def answer_locally(
         else f"（現在の厳格基準での全条件合格は0件のため、スキャン済 {len(results)}銘柄のスコア上位から参考抽出）"
     )
 
-    # 2) Domestic-only / No China Risk
+    # 2) Low Volatility / Stable Price Movement (including "標準偏差が低い" / "低ボラ" / "値動きが安定した高配当")
+    if any(k in msg for k in ("標準偏差", "低ボラ", "ボラティリティ", "値動きが安定", "値動き安定", "安定株")):
+        n = _extract_top_n(msg, 5)
+        wants_high_div = any(k in msg for k in ("高配当", "利回り", "配当"))
+        vol_pool = [r for r in pool if r.get("annual_volatility") is not None] or [
+            r for r in results if r.get("annual_volatility") is not None
+        ]
+        if not vol_pool:
+            return {
+                "reply": "年率標準偏差データが含まれる銘柄を現在スキャン中です。数十秒ほど待ってから再度お試しください。",
+                "engine": "local",
+                "model": "GGMローカル分析エンジン",
+                "matched_codes": [],
+            }
+        if wants_high_div:
+            stable = [r for r in vol_pool if r["annual_volatility"] <= 0.22] or vol_pool
+            stable.sort(
+                key=lambda x: (
+                    1 if x.get("low_volatility") else 0,
+                    x.get("dividend_yield") or 0,
+                    -(x.get("annual_volatility") or 9.0),
+                ),
+                reverse=True,
+            )
+            title = f"【値動き安定 × 高配当 トップ{min(n, len(stable))}】"
+            top = stable[:n]
+        else:
+            vol_pool.sort(
+                key=lambda x: (
+                    x.get("annual_volatility") if x.get("annual_volatility") is not None else 9.0,
+                    -(x.get("score") or 0),
+                )
+            )
+            title = f"【低ボラティリティ（年率標準偏差が低い安定株）トップ{min(n, len(vol_pool))}】"
+            top = vol_pool[:n]
+        text = f"{title}{pool_note}\n\n" + "\n\n".join(
+            _format_stock_card_text(i + 1, r) for i, r in enumerate(top)
+        )
+        return {"reply": text, "engine": "local", "model": "GGMローカル分析エンジン", "matched_codes": [r["short_code"] for r in top]}
+
+    # 3) Domestic-only / No China Risk
     if any(k in msg for k in ("内需", "中国", "チャイナ", "外需除外")):
         n = _extract_top_n(msg, 5)
         dom = [r for r in pool if not r.get("china_risk")]
@@ -323,6 +371,7 @@ def _build_gemini_context(
             f"5年配当:{r.get('div_trend_5y_str') or '-'} "
             f"営業利益率:{_fmt_pct(r.get('op_margin'), 1)} 自己資本比率:{_fmt_pct(r.get('equity_ratio'), 1)} "
             f"配当性向:{_fmt_pct(r.get('payout_ratio'), 1)} 営業CF:{_fmt_oku(r.get('ocf_oku'))} "
+            f"標準偏差(年率):{_fmt_pct(r.get('annual_volatility'), 1)} 時価総額:{_fmt_oku(r.get('market_cap_oku'))} "
             f"中国注意:{'あり' if r.get('china_risk') else 'なし'} 単年急増:{'あり' if r.get('single_year_div_spike') else 'なし'} "
             f"スコア:{r.get('score', 0):.0f}"
         )

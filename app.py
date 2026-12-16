@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import io
 import json
 import os
@@ -165,6 +166,26 @@ def _build_universe_groups(storage: StorageManager) -> List[Dict[str, Any]]:
     ]
 
 
+def _get_app_passcode() -> str:
+    return (os.environ.get("APP_PASSCODE") or "0000").strip() or "0000"
+
+
+def _passcode_signature() -> str:
+    return hashlib.sha256(f"ggm-passcode-v1:{_get_app_passcode()}".encode("utf-8")).hexdigest()[:16]
+
+
+class PasscodeVerifyHandler(BaseAPIHandler):
+    """Verify 4-digit app passcode against APP_PASSCODE env var (default 0000)."""
+
+    def post(self) -> None:
+        body = self.parse_json_body()
+        entered = str(body.get("passcode") or "").strip()
+        if entered == _get_app_passcode():
+            self.write_json({"ok": True, "sig": _passcode_signature()})
+        else:
+            self.write_json({"ok": False, "error": "パスコードが正しくありません"}, status=401)
+
+
 class PresetsHandler(BaseAPIHandler):
     def get(self) -> None:
         self.write_json(
@@ -176,6 +197,7 @@ class PresetsHandler(BaseAPIHandler):
                 "watchlist": self.storage.get_watchlist(),
                 "cache": self.storage.cache_stats(),
                 "active_job": self.fetch_manager.get_active_job(),
+                "passcode_sig": _passcode_signature(),
                 "ai_engine": {
                     "gemini_enabled": bool((os.environ.get("GEMINI_API_KEY") or "").strip()),
                     "model": GEMINI_MODEL if (os.environ.get("GEMINI_API_KEY") or "").strip() else "ローカル分析エンジン",
@@ -260,6 +282,9 @@ def _resolve_universe_codes(
         if c not in seen:
             seen.add(c)
             ordered.append(c)
+    # Prioritize liquid flagship & large/mid-cap stocks so first 30s batch extracts strong candidates immediately
+    if group_id != "watchlist":
+        ordered = storage.jpx.sort_codes_by_priority(ordered)
     return ordered
 
 
@@ -458,7 +483,10 @@ class ExportCSVHandler(BaseAPIHandler):
                 "営業CF/営業利益倍率",
                 "非減配年数(最大10年)",
                 "過去5年配当推移",
+                "年率標準偏差(%)",
+                "時価総額(億円)",
                 "単年急増注意",
+                "高配当性向注意",
                 "外需・中国注意",
                 "総合スコア",
                 "データ種別",
@@ -501,7 +529,10 @@ class ExportCSVHandler(BaseAPIHandler):
                     _num(r["ocf_to_op_ratio"]),
                     r["consecutive_non_cut_years"],
                     r["div_trend_5y_str"],
+                    _pct(r["annual_volatility"]),
+                    _num(r["market_cap_oku"]),
                     "単年急増注意" if r["single_year_div_spike"] else "",
+                    "高配当性向注意" if r["high_payout_risk"] else "",
                     r["china_risk_reason"] if r["china_risk"] else "",
                     r["score"],
                     "Yahoo Finance",
@@ -556,6 +587,9 @@ def make_app(storage: Optional[StorageManager] = None, auto_sync_jpx: bool = Fal
     class _FetchStop(FetchStopHandler):
         pass
 
+    class _PasscodeVerify(PasscodeVerifyHandler):
+        pass
+
     class _ChatAdvisor(ChatAdvisorHandler):
         pass
 
@@ -565,6 +599,7 @@ def make_app(storage: Optional[StorageManager] = None, auto_sync_jpx: bool = Fal
     for cls in (
         _Health,
         _Presets,
+        _PasscodeVerify,
         _JPXSync,
         _Watchlist,
         _Screen,
@@ -586,6 +621,7 @@ def make_app(storage: Optional[StorageManager] = None, auto_sync_jpx: bool = Fal
             (r"/sw.js", ServiceWorkerHandler),
             (r"/apple-touch-icon\.png", AppleTouchIconHandler),
             (r"/api/presets", _Presets),
+            (r"/api/passcode/verify", _PasscodeVerify),
             (r"/api/jpx/sync", _JPXSync),
             (r"/api/watchlist", _Watchlist),
             (r"/api/screen", _Screen),

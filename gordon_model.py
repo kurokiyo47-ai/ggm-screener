@@ -94,9 +94,12 @@ class ScreeningParams:
     min_positive_ocf_years: int = 3  # Minimum consecutive positive Operating CF years
     require_ocf_ge_op: bool = False  # Optional: require Operating CF >= Operating Income
 
-    # New Top-Bar Filters: Domestic Focus (Exclude China Risk) & 5-Year Non-Cut Dividend
+    # Top-Bar Filters: Domestic Focus, 5Y Non-Cut, Dividend-Cut Risk, Liquidity, & Low Volatility
     exclude_china_risk: bool = False  # 内需中心のみ表示（中国関連注意を除外）
     require_5y_non_cut: bool = False  # 過去5年減配なしのみ表示
+    exclude_high_payout_70: bool = True  # 減配リスク除外（配当性向70%以上を除外、初期ON）
+    exclude_small_cap_100: bool = True  # 超小型・低流動性株を除外（時価総額100億円未満を除外、初期ON）
+    require_low_volatility_22: bool = True  # 値動き安定のみ（年率標準偏差22%以下、初期ON）
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ScreeningParams":
@@ -144,6 +147,9 @@ class ScreeningParams:
             require_ocf_ge_op=_b("require_ocf_ge_op", False),
             exclude_china_risk=_b("exclude_china_risk", False),
             require_5y_non_cut=_b("require_5y_non_cut", False),
+            exclude_high_payout_70=_b("exclude_high_payout_70", True),
+            exclude_small_cap_100=_b("exclude_small_cap_100", True),
+            require_low_volatility_22=_b("require_low_volatility_22", True),
         )
 
 
@@ -653,6 +659,25 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
         latest_op_income_jpy=op_metrics["latest_op_income_jpy"],
     )
 
+    # Market Cap (億円) & Annualized Volatility (1-year daily returns std * sqrt(245))
+    market_cap_oku: Optional[float] = (
+        round(float(stock["market_cap"]) / 1e8, 1) if stock.get("market_cap") else None
+    )
+    annual_volatility: Optional[float] = None
+    raw_vol = stock.get("annual_volatility")
+    if raw_vol is not None:
+        try:
+            vf = float(raw_vol)
+            if not math.isnan(vf) and not math.isinf(vf) and vf >= 0:
+                annual_volatility = round(vf, 4)
+        except (TypeError, ValueError):
+            pass
+
+    low_volatility = bool(annual_volatility is not None and annual_volatility <= 0.18)
+    high_volatility = bool(annual_volatility is not None and annual_volatility > 0.25)
+    high_payout_risk = bool(payout_ratio is not None and payout_ratio >= 0.70)
+    small_cap_risk = bool(market_cap_oku is not None and market_cap_oku < 100.0)
+
     # Screening checks with explicit fail reasons
     valuation_fails: List[str] = []
     op_fails: List[str] = []
@@ -727,6 +752,17 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
                 f"配当性向過大({payout_ratio * 100:.1f}% > {params.max_payout_ratio * 100:.0f}%)"
             )
 
+    if params.exclude_high_payout_70 and high_payout_risk:
+        msg_hp = f"減配リスク(配当性向{payout_ratio * 100:.1f}% >= 70%)"
+        if not any("配当性向" in f for f in health_fails):
+            health_fails.append(msg_hp)
+
+    if params.exclude_small_cap_100 and small_cap_risk:
+        other_fails.append(f"超小型・低流動性(時価総額{market_cap_oku:,.0f}億円 < 100億円)")
+
+    if params.require_low_volatility_22 and annual_volatility is not None and annual_volatility > 0.22:
+        other_fails.append(f"標準偏差過大({annual_volatility * 100:.1f}% > 22%)")
+
     latest_ocf_oku = cf_metrics["latest_ocf_oku"]
     consec_ocf = cf_metrics["consecutive_positive_ocf_years"]
     if params.require_positive_ocf:
@@ -770,6 +806,18 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
             score = max(0.0, score - 6.0)
         if single_year_div_spike:
             score = max(0.0, score - 3.0)
+        if high_payout_risk:
+            score = max(0.0, score - 5.0)
+
+    # Volatility stability bonus / penalty: <=18% rewards stability (+8..+10), >25% penalizes (-8..-14)
+    if annual_volatility is not None:
+        if annual_volatility <= 0.18:
+            bonus = 8.0 + min(2.0, max(0.0, (0.18 - annual_volatility) / 0.04 * 2.0))
+            score += bonus
+        elif annual_volatility > 0.25:
+            penalty = 8.0 + min(6.0, (annual_volatility - 0.25) / 0.10 * 6.0)
+            score -= penalty
+    score = max(0.0, min(100.0, score))
 
     sensitivity = build_sensitivity_matrix(
         d0=d0_for_ggm,
@@ -790,9 +838,13 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
         "data_source": stock.get("data_source", "yahoo_finance"),
         "fetched_at": stock.get("fetched_at"),
         "current_price": round(price, 1) if price is not None else None,
-        "market_cap_oku": round(float(stock["market_cap"]) / 1e8, 0)
-        if stock.get("market_cap")
-        else None,
+        "market_cap_oku": round(market_cap_oku, 0) if market_cap_oku is not None else None,
+        "small_cap_risk": small_cap_risk,
+        "high_payout_risk": high_payout_risk,
+        "annual_volatility": annual_volatility,
+        "volatility_days": int(stock.get("volatility_days") or 0),
+        "low_volatility": low_volatility,
+        "high_volatility": high_volatility,
         "per": round(float(stock["per"]), 2) if stock.get("per") else None,
         "pbr": round(float(stock["pbr"]), 2) if stock.get("pbr") else None,
         "roe": round(float(stock["roe"]), 4) if stock.get("roe") is not None else None,
@@ -881,14 +933,19 @@ def screen_stocks(
 ) -> Dict[str, Any]:
     """Evaluate all stocks and return sorted results plus summary KPIs."""
     evaluated = [evaluate_stock(s, params) for s in stocks]
-    evaluated.sort(
-        key=lambda x: (
-            1 if x["passes_all"] else 0,
-            x["margin_of_safety"] if x["margin_of_safety"] is not None else -999.0,
-            x["score"],
-        ),
-        reverse=True,
-    )
+    def _stability_adjusted_rank(x: Dict[str, Any]) -> Tuple[int, float, float]:
+        mos = x["margin_of_safety"] if x["margin_of_safety"] is not None else -999.0
+        vol = x.get("annual_volatility")
+        # Prefer low-volatility stocks when valuation is comparable
+        vol_adj = 0.0
+        if vol is not None:
+            if vol <= 0.18:
+                vol_adj = 0.04
+            elif vol > 0.25:
+                vol_adj = -0.05
+        return (1 if x["passes_all"] else 0, round(mos + vol_adj, 4), x["score"])
+
+    evaluated.sort(key=_stability_adjusted_rank, reverse=True)
 
     passed = [x for x in evaluated if x["passes_all"]]
     val_only = [x for x in evaluated if x["passes_valuation"] and not x["passes_all"]]

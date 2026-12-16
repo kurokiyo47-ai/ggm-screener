@@ -30,13 +30,18 @@ class SQLiteCache:
             """
             CREATE TABLE IF NOT EXISTS stock_cache (
                 code TEXT PRIMARY KEY,
-                schema_version INTEGER NOT NULL DEFAULT 2,
+                schema_version INTEGER NOT NULL DEFAULT 3,
                 data_source TEXT NOT NULL DEFAULT 'yahoo_finance',
                 fetched_ts REAL NOT NULL,
+                annual_volatility REAL,
                 payload_json TEXT NOT NULL
             )
             """
         )
+        # Non-destructive migration for existing SQLite databases
+        cols = {row[1] for row in self._conn.execute("PRAGMA table_info(stock_cache)").fetchall()}
+        if "annual_volatility" not in cols:
+            self._conn.execute("ALTER TABLE stock_cache ADD COLUMN annual_volatility REAL")
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_stock_cache_ts ON stock_cache (fetched_ts)"
         )
@@ -135,16 +140,18 @@ class SQLiteCache:
 
     def set(self, code: str, record: Dict[str, Any]) -> None:
         ts = float(record.get("fetched_ts") or time.time())
-        sv = int(record.get("schema_version") or 2)
+        sv = int(record.get("schema_version") or 3)
         src = str(record.get("data_source") or "yahoo_finance")
+        vol = record.get("annual_volatility")
+        vol_val = float(vol) if vol is not None else None
         payload = json.dumps(record, ensure_ascii=False)
         with self._lock:
             self._conn.execute(
                 """
-                INSERT OR REPLACE INTO stock_cache (code, schema_version, data_source, fetched_ts, payload_json)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO stock_cache (code, schema_version, data_source, fetched_ts, annual_volatility, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (code, sv, src, ts, payload),
+                (code, sv, src, ts, vol_val, payload),
             )
             self._conn.commit()
 

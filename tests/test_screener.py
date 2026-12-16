@@ -17,7 +17,7 @@ from tornado.testing import AsyncHTTPTestCase
 
 from app import make_app
 from cache_db import SQLiteCache
-from jpx_master import parse_jpx_excel_bytes
+from jpx_master import liquidity_priority_key, parse_jpx_excel_bytes
 from gordon_model import (
     ScreeningParams,
     compute_annual_dividends_from_events,
@@ -36,6 +36,9 @@ def _healthy_stock(**overrides):
         "current_price": 1200.0,
         "dividend_rate": 100.0,
         "payout_ratio": 0.40,
+        "market_cap": 5000e8,
+        "annual_volatility": 0.165,
+        "volatility_days": 244,
         "annual_dividends": [
             {"year": 2020, "amount": 50.0},
             {"year": 2021, "amount": 60.0},
@@ -149,6 +152,43 @@ class TestGordonModelLogic(unittest.TestCase):
         self.assertEqual(res_cut["consecutive_non_cut_years"], 3)
         self.assertFalse(res_cut["passes_all"])
 
+    def test_volatility_scoring_and_risk_filters(self) -> None:
+        low_vol = _healthy_stock(code="9433.T", sector="情報・通信業", annual_volatility=0.15)
+        high_vol = _healthy_stock(code="9998.T", sector="情報・通信業", annual_volatility=0.31)
+        res_low = evaluate_stock(low_vol, ScreeningParams())
+        res_high = evaluate_stock(high_vol, ScreeningParams())
+
+        self.assertTrue(res_low["low_volatility"])
+        self.assertFalse(res_low["high_volatility"])
+        self.assertTrue(res_high["high_volatility"])
+        self.assertGreater(res_low["score"], res_high["score"])
+        self.assertTrue(res_low["passes_all"])
+        self.assertFalse(res_high["passes_all"])  # > 22% rejected by default require_low_volatility_22
+
+        # High payout >= 70% and micro-cap < 100億円 rejected by default
+        high_pay = _healthy_stock(payout_ratio=0.75)
+        res_hp = evaluate_stock(high_pay, ScreeningParams(enable_payout_limit=False))
+        self.assertTrue(res_hp["high_payout_risk"])
+        self.assertFalse(res_hp["passes_all"])
+
+        micro_cap = _healthy_stock(market_cap=60e8)  # 60億円 < 100億円
+        res_mc = evaluate_stock(micro_cap, ScreeningParams())
+        self.assertTrue(res_mc["small_cap_risk"])
+        self.assertFalse(res_mc["passes_all"])
+
+    def test_liquidity_priority_ordering(self) -> None:
+        items = [
+            {"code": "9999.T", "short_code": "9999", "market_id": "tse_growth", "scale": ""},
+            {"code": "3001.T", "short_code": "3001", "market_id": "tse_standard", "scale": ""},
+            {"code": "6098.T", "short_code": "6098", "market_id": "tse_prime", "scale": "TOPIX Core30"},
+            {"code": "7203.T", "short_code": "7203", "market_id": "tse_prime", "scale": "TOPIX Core30"},
+        ]
+        ordered = [s["code"] for s in sorted(items, key=liquidity_priority_key)]
+        self.assertEqual(ordered[0], "7203.T")  # Flagship Prime
+        self.assertEqual(ordered[1], "6098.T")  # TOPIX Core30
+        self.assertEqual(ordered[2], "3001.T")  # Standard
+        self.assertEqual(ordered[3], "9999.T")  # Growth
+
     def test_equity_ratio_must_filter(self) -> None:
         low_eq = _healthy_stock(
             balance_history=[
@@ -253,7 +293,14 @@ class TestWebAPI(AsyncHTTPTestCase):
         self.assertIn("おすすめ3銘柄は？", html)
         self.assertIn("高配当で安全な株は？", html)
         self.assertIn("割安度トップ5", html)
+        self.assertIn("低ボラ安定株は？", html)
         self.assertIn("desktopScanLabel", html)
+        self.assertIn("passcodeOverlay", html)
+        self.assertIn("requireLowVol22", html)
+        self.assertIn("excludeHighPayout70", html)
+        self.assertIn("excludeSmallCap100", html)
+        self.assertIn("tabFavorites", html)
+        self.assertIn("annual_volatility:asc", html)
 
         health = self.fetch("/healthz")
         self.assertEqual(health.code, 200)
@@ -352,6 +399,36 @@ class TestWebAPI(AsyncHTTPTestCase):
         self.assertEqual(r3.code, 200)
         d3 = json.loads(r3.body.decode("utf-8"))
         self.assertIn("高配当", d3["reply"])
+
+        # 4) Low-volatility query
+        r4 = self.fetch(
+            "/api/chat",
+            method="POST",
+            body=json.dumps({"message": "標準偏差が低いおすすめは？", "group_id": "core_dividend"}),
+        )
+        self.assertEqual(r4.code, 200)
+        d4 = json.loads(r4.body.decode("utf-8"))
+        self.assertIn("標準偏差", d4["reply"])
+        self.assertIn("7203", d4["matched_codes"])
+
+    def test_passcode_verify_endpoint(self) -> None:
+        ok_resp = self.fetch(
+            "/api/passcode/verify",
+            method="POST",
+            body=json.dumps({"passcode": "0000"}),
+        )
+        self.assertEqual(ok_resp.code, 200)
+        ok_data = json.loads(ok_resp.body.decode("utf-8"))
+        self.assertTrue(ok_data["ok"])
+        self.assertTrue(len(ok_data["sig"]) > 0)
+
+        bad_resp = self.fetch(
+            "/api/passcode/verify",
+            method="POST",
+            body=json.dumps({"passcode": "9999"}),
+        )
+        self.assertEqual(bad_resp.code, 401)
+        self.assertFalse(json.loads(bad_resp.body.decode("utf-8"))["ok"])
 
 
 class TestJPXAndSQLiteCache(unittest.TestCase):
