@@ -1,7 +1,7 @@
-/* Gordon Growth Model JP Stock Screener Frontend (Desktop + iPhone PWA) */
+/* GGM SCREENER JP Frontend (Splash + Web Audio Coin Sound + Auto-Scan + China Risk + 10Y Dividend Stability) */
 
 const state = {
-  groupId: "all", // Defaults to 東証プライム厳選50銘柄 (fast real scan) or switched to 東証プライム全銘柄
+  groupId: "all",
   sectorFilter: "ALL",
   includeWatchlist: true,
   watchlist: [],
@@ -13,8 +13,8 @@ const state = {
   results: [],
   summary: null,
   cache: null,
-  filterTab: "passed", // passed | all | val_only
-  chartTab: "scatter", // scatter | valuation
+  filterTab: "passed",
+  chartTab: "scatter",
   searchQuery: "",
   sortKey: "margin_of_safety",
   sortDir: "desc",
@@ -23,6 +23,9 @@ const state = {
   isLoading: true,
   fetchJobId: null,
   fetchPollTimer: null,
+  autoScanTriggered: false,
+  soundEnabled: localStorage.getItem("ggm_sound_enabled") !== "false",
+  launchSoundPlayed: false,
 };
 
 const QUICK_PRESETS = {
@@ -93,6 +96,164 @@ const QUICK_PRESETS = {
 
 const el = (id) => document.getElementById(id);
 
+/* =========================================================
+   WEB AUDIO API — TWO-STAGE METALLIC COIN SOUND ("チャリン♪")
+   ========================================================= */
+let _sharedAudioCtx = null;
+
+function getAudioContext() {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!_sharedAudioCtx) {
+    _sharedAudioCtx = new AudioCtx();
+  }
+  return _sharedAudioCtx;
+}
+
+/**
+ * Synthesize a crisp 2-stage metallic coin sound ("キン・リーン" / チャリン♪) with zero external files.
+ * Returns true if audio playback actually started (not blocked by browser autoplay policy).
+ */
+function playCoinSound(force = false) {
+  if (!force && !state.soundEnabled) return false;
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return false;
+
+    if (ctx.state === "suspended") {
+      // Attempt resume; on iOS without a user gesture, resume() stays suspended until first tap
+      ctx.resume().catch(() => {});
+      if (ctx.state === "suspended" && !force) {
+        return false;
+      }
+    }
+
+    const now = ctx.currentTime + 0.005;
+    const master = ctx.createGain();
+    master.gain.setValueAtTime(0.24, now);
+    master.connect(ctx.destination);
+
+    // Helper for a bright metallic overtone chime
+    const triggerTone = (freq, startAt, duration, peakGain, type = "sine") => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, startAt);
+
+      gain.gain.setValueAtTime(0.0001, startAt);
+      gain.gain.linearRampToValueAtTime(peakGain, startAt + 0.005);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startAt + duration);
+
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(startAt);
+      osc.stop(startAt + duration + 0.02);
+    };
+
+    // Stage 1: "キン" (initial metallic strike: B6 + F#7 + metallic overtone)
+    triggerTone(1975.53, now, 0.19, 0.42, "sine");
+    triggerTone(2959.96, now, 0.14, 0.24, "triangle");
+    triggerTone(4434.92, now, 0.09, 0.12, "sine");
+
+    // Stage 2: "リーン♪" (bright lingering ring: E7 + B7 + E8 shimmer)
+    const t2 = now + 0.072;
+    triggerTone(2637.02, t2, 0.56, 0.48, "sine");
+    triggerTone(3951.07, t2, 0.44, 0.22, "triangle");
+    triggerTone(5274.04, t2, 0.30, 0.13, "sine");
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function setupLaunchCoinSound() {
+  updateSoundButtonUI();
+
+  // 1) Try automatic play right as splash screen appears
+  if (state.soundEnabled && !state.launchSoundPlayed) {
+    const played = playCoinSound(false);
+    if (played) {
+      state.launchSoundPlayed = true;
+    }
+  }
+
+  // 2) Fallback for iOS Safari autoplay policy: play reliably on the VERY FIRST tap (once per launch)
+  const onFirstInteraction = (ev) => {
+    if (state.launchSoundPlayed) {
+      cleanupFirstTapListeners();
+      return;
+    }
+    // If user's very first tap is on the sound toggle button, let that button handler play/toggle cleanly
+    if (ev.target && ev.target.closest && ev.target.closest("#btnSoundToggle")) {
+      state.launchSoundPlayed = true;
+      cleanupFirstTapListeners();
+      return;
+    }
+    state.launchSoundPlayed = true;
+    cleanupFirstTapListeners();
+    if (state.soundEnabled) {
+      const ctx = getAudioContext();
+      if (ctx && ctx.state === "suspended") {
+        ctx.resume().then(() => playCoinSound(true)).catch(() => {});
+      } else {
+        playCoinSound(true);
+      }
+    }
+  };
+
+  const cleanupFirstTapListeners = () => {
+    document.removeEventListener("pointerdown", onFirstInteraction, true);
+    document.removeEventListener("touchstart", onFirstInteraction, true);
+    document.removeEventListener("click", onFirstInteraction, true);
+  };
+
+  if (!state.launchSoundPlayed) {
+    document.addEventListener("pointerdown", onFirstInteraction, true);
+    document.addEventListener("touchstart", onFirstInteraction, true);
+    document.addEventListener("click", onFirstInteraction, true);
+  }
+}
+
+function updateSoundButtonUI() {
+  const btn = el("btnSoundToggle");
+  const icon = el("soundIcon");
+  if (!btn || !icon) return;
+  icon.textContent = state.soundEnabled ? "🔊" : "🔇";
+  btn.classList.toggle("sound-off", !state.soundEnabled);
+  btn.setAttribute("aria-pressed", state.soundEnabled ? "true" : "false");
+}
+
+function toggleSoundAndPreview() {
+  state.soundEnabled = !state.soundEnabled;
+  localStorage.setItem("ggm_sound_enabled", state.soundEnabled ? "true" : "false");
+  updateSoundButtonUI();
+  if (state.soundEnabled) {
+    const ctx = getAudioContext();
+    if (ctx && ctx.state === "suspended") {
+      ctx.resume().then(() => playCoinSound(true)).catch(() => {});
+    } else {
+      playCoinSound(true);
+    }
+    showToast("効果音 ON（チャリン♪）");
+  } else {
+    showToast("効果音 OFF");
+  }
+}
+
+/* Splash Screen Lifecycle (~1.5s then smooth fade-out) */
+function scheduleSplashDismiss() {
+  const splash = el("splashOverlay");
+  if (!splash) return;
+  setTimeout(() => {
+    splash.classList.add("splash-fade-out");
+    setTimeout(() => {
+      splash.style.display = "none";
+    }, 500);
+  }, 1500);
+}
+
+/* Formatters */
 function fmtYen(v) {
   if (v === null || v === undefined) return "—";
   return `¥${Number(v).toLocaleString("ja-JP", { maximumFractionDigits: 1 })}`;
@@ -111,6 +272,10 @@ function fmtOku(v) {
     return `${(v / 10000).toFixed(2)}兆円`;
   }
   return `${Math.round(v).toLocaleString("ja-JP")}億円`;
+}
+
+function chinaGoogleSearchUrl(stockName) {
+  return `https://www.google.com/search?q=${encodeURIComponent(`${stockName} 中国 売上比率`)}`;
 }
 
 function showToast(msg) {
@@ -157,6 +322,8 @@ function readParamsFromUI() {
     require_positive_ocf: el("requirePositiveOcf").checked,
     min_positive_ocf_years: parseInt(el("minPositiveOcfYears").value, 10),
     require_ocf_ge_op: el("requireOcfGeOp").checked,
+    exclude_china_risk: el("excludeChinaRisk").checked,
+    require_5y_non_cut: el("require5yNonCut").checked,
   };
 }
 
@@ -213,7 +380,7 @@ function updateSliderLabels() {
   el("minOpIncomeVal").textContent = `${minOpIncome.toLocaleString("ja-JP")}億円`;
   el("minEquityRatioVal").textContent = `${minEq.toFixed(0)}%`;
   el("maxPayoutRatioVal").textContent = `${maxPayout.toFixed(0)}%`;
-  el("formulaSummary").textContent = `r = ${r.toFixed(2)}%, g上限 = ${gCap.toFixed(2)}%`;
+  el("formulaSummary").textContent = `r = ${r.toFixed(2)}%, g上限 = ${gCap.toFixed(2)}%（5年トレンドならし）`;
 
   el("payoutSliderGroup").style.opacity = el("enablePayoutLimit").checked ? "1" : "0.45";
   el("ocfYearsGroup").style.opacity = el("requirePositiveOcf").checked ? "1" : "0.45";
@@ -279,7 +446,11 @@ function closeFilterSheet() {
 }
 
 async function init() {
-  // Register PWA Service Worker
+  // 1) Launch splash fade timer & Web Audio coin sound immediately
+  scheduleSplashDismiss();
+  setupLaunchCoinSound();
+
+  // 2) Register PWA Service Worker
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
@@ -294,7 +465,6 @@ async function init() {
     state.watchlist = data.watchlist || [];
     state.cache = data.cache || {};
 
-    // If user already has > 60 cached stocks in SQLite, default to TSE Prime; otherwise fast Prime 50
     if (state.jpx.loaded && (state.cache.cached_live_count || 0) > 60) {
       state.groupId = "tse_prime";
     } else {
@@ -307,8 +477,18 @@ async function init() {
     bindEvents();
     await runScreen();
 
+    // 3) Re-attach to active job OR auto-start background scan if cache is empty or stale (> 24h)
     if (data.active_job && !data.active_job.done) {
       attachFetchPoller(data.active_job);
+    } else {
+      const cachedInUniv = state.coverage?.cached_live_in_universe || 0;
+      const latestTs = state.cache?.latest_ts ? Number(state.cache.latest_ts) : 0;
+      const cacheAgeHours = latestTs > 0 ? (Date.now() / 1000 - latestTs) / 3600 : 9999;
+      if ((cachedInUniv === 0 || cacheAgeHours >= 24) && !state.autoScanTriggered) {
+        state.autoScanTriggered = true;
+        // Start silently behind the splash screen so data flows in immediately!
+        startLiveFetch(null, false, true);
+      }
     }
   } catch (err) {
     setSkeletonLoading(false);
@@ -317,6 +497,7 @@ async function init() {
 }
 
 function bindEvents() {
+  el("btnSoundToggle").addEventListener("click", toggleSoundAndPreview);
   el("btnSyncJpx").addEventListener("click", syncJpxList);
 
   el("presetSelect").addEventListener("change", (e) => {
@@ -335,6 +516,10 @@ function bindEvents() {
     state.includeWatchlist = e.target.checked;
     runScreen();
   });
+
+  // Top-bar quick toggles (China Risk & 5Y Non-Cut)
+  el("excludeChinaRisk").addEventListener("change", () => runScreen());
+  el("require5yNonCut").addEventListener("change", () => runScreen());
 
   // Quick condition preset pills
   document.querySelectorAll(".preset-pill").forEach((btn) => {
@@ -592,21 +777,23 @@ function renderHeaderStatus() {
 
   if (cached === 0) {
     pill.className = "status-pill status-sample";
-    pill.textContent = `未スキャン (${total.toLocaleString()}社)`;
-    el("noticeTitle").textContent = `選択中の対象（${total.toLocaleString()}銘柄）はまだ実データ未取得です。`;
-    el("noticeSub").textContent = "「スキャン開始」を押すとYahoo Financeから最新株価・配当履歴・財務諸表を並列＆制限対策付きで取得し、SQLiteへ保存します。";
+    pill.textContent = state.fetchJobId ? `自動スキャン中...` : `未スキャン (${total.toLocaleString()}社)`;
+    el("noticeTitle").textContent = state.fetchJobId
+      ? `初回実データスキャンを裏側で自動実行中です...`
+      : `選択中の対象（${total.toLocaleString()}銘柄）はまだ実データ未取得です。`;
+    el("noticeSub").textContent = "取得が完了した銘柄から順番にリアルタイム表示されます。";
     el("btnBannerFetch").textContent = "▶ スキャン開始";
     banner.classList.remove("hidden");
   } else if (unfetched > 0) {
     pill.className = "status-pill status-live";
-    pill.textContent = `取得済 ${cached.toLocaleString()} / ${total.toLocaleString()}`;
+    pill.textContent = `取得済 ${cached.toLocaleString()}/${total.toLocaleString()}`;
     el("noticeTitle").textContent = `${cached.toLocaleString()} / ${total.toLocaleString()} 銘柄を実データ取得済（未取得残り ${unfetched.toLocaleString()}社）`;
     el("noticeSub").textContent = "「続きから取得」を押すと未取得分から段階的にスキャンを再開します。";
     el("btnBannerFetch").textContent = "▶ 続きから取得";
     banner.classList.remove("hidden");
   } else {
     pill.className = "status-pill status-live";
-    pill.textContent = `LIVE ${cached.toLocaleString()}銘柄`;
+    pill.textContent = `LIVE ${cached.toLocaleString()}社`;
     banner.classList.add("hidden");
   }
 }
@@ -614,7 +801,7 @@ function renderHeaderStatus() {
 function renderKPIs() {
   const s = state.summary || {};
   el("kpiPassed").textContent = `${s.passed_count ?? 0} 銘柄`;
-  el("kpiPassedSub").textContent = `取得済 ${s.total_count ?? 0} 銘柄中（割安のみ: ${s.valuation_only_count ?? 0}）`;
+  el("kpiPassedSub").textContent = `取得済 ${s.total_count ?? 0} 銘柄中（5年非減配: ${s.no_cut_5y_count ?? 0}）`;
   el("kpiAvgMos").textContent = fmtPct(s.avg_margin_of_safety, 1, true);
   el("kpiAvgOpMargin").textContent = fmtPct(s.avg_op_margin, 1);
   el("kpiAvgEquity").textContent = fmtPct(s.avg_equity_ratio, 1);
@@ -634,13 +821,13 @@ function formatEta(seconds) {
   return `残り約 ${m}分${s > 0 ? `${s}秒` : ""}`;
 }
 
-async function startLiveFetch(explicitCodes = null, forceOverride = null) {
+async function startLiveFetch(explicitCodes = null, forceOverride = null, isAutoLaunch = false) {
   el("btnFetchLive").disabled = true;
   const forceRefresh = forceOverride !== null ? forceOverride : el("forceRefreshCheck").checked;
   const delaySec = parseFloat(el("delaySecSelect").value) || 0.9;
   const concurrency = parseInt(el("concurrencySelect").value, 10) || 2;
   const batchLimit = explicitCodes ? 0 : parseInt(el("batchLimitSelect").value, 10) || 0;
-  const cacheTtlDays = parseFloat(el("cacheTtlSelect").value) || 7;
+  const cacheTtlDays = isAutoLaunch ? 1 : parseFloat(el("cacheTtlSelect").value) || 7;
 
   const payload = {
     group_id: state.groupId,
@@ -654,7 +841,6 @@ async function startLiveFetch(explicitCodes = null, forceOverride = null) {
   };
   if (explicitCodes) payload.codes = explicitCodes;
 
-  // Show skeleton immediately if no results yet
   if (!state.results.length) {
     setSkeletonLoading(true);
   }
@@ -669,14 +855,16 @@ async function startLiveFetch(explicitCodes = null, forceOverride = null) {
     if (!res.ok) {
       el("btnFetchLive").disabled = false;
       setSkeletonLoading(false);
-      showToast(job.error || "スキャン開始に失敗しました");
+      if (!isAutoLaunch) showToast(job.error || "スキャン開始に失敗しました");
       return;
     }
 
     if (job.done && job.total === 0) {
       el("btnFetchLive").disabled = false;
       setSkeletonLoading(false);
-      showToast(`全${job.skipped_cached.toLocaleString()}銘柄がキャッシュ有効期間内です（再取得は「強制再取得」をONに）。`);
+      if (!isAutoLaunch) {
+        showToast(`全${job.skipped_cached.toLocaleString()}銘柄がキャッシュ有効期間内です（再取得は「強制再取得」をONに）。`);
+      }
       await runScreen();
       return;
     }
@@ -685,7 +873,7 @@ async function startLiveFetch(explicitCodes = null, forceOverride = null) {
   } catch (err) {
     el("btnFetchLive").disabled = false;
     setSkeletonLoading(false);
-    showToast(`通信エラー: ${err}`);
+    if (!isAutoLaunch) showToast(`通信エラー: ${err}`);
   }
 }
 
@@ -730,7 +918,7 @@ function attachFetchPoller(job) {
       state.fetchJobId = null;
       el("btnFetchLive").disabled = false;
       el("btnStopFetch").disabled = true;
-      el("mobileScanLabel").textContent = "スキャン開始";
+      el("mobileScanLabel").textContent = "続きから取得";
       setTimeout(() => {
         if (!state.fetchJobId) {
           el("fetchProgressBar").classList.add("hidden");
@@ -781,6 +969,17 @@ async function exportCsv() {
 
 function getFilteredAndSortedResults() {
   let rows = state.results.slice();
+  const excludeChina = el("excludeChinaRisk").checked;
+  const req5y = el("require5yNonCut").checked;
+
+  // Apply top-bar display filters cleanly across ALL tabs (passed / all / val_only)
+  if (excludeChina) {
+    rows = rows.filter((r) => !r.china_risk);
+  }
+  if (req5y) {
+    rows = rows.filter((r) => r.no_cut_5y);
+  }
+
   if (state.filterTab === "passed") {
     rows = rows.filter((r) => r.passes_all);
   } else if (state.filterTab === "val_only") {
@@ -833,12 +1032,13 @@ function renderResults() {
     loadMoreWrap.classList.add("hidden");
     empty.classList.remove("hidden");
     if ((state.coverage?.cached_live_in_universe || 0) === 0) {
-      emptyText.textContent =
-        "まだ実データが取得されていません。下のボタンからYahoo Financeの実データスキャンを開始すると、条件を満たす割安優良株を自動抽出します。";
-      emptyBtn.classList.remove("hidden");
+      emptyText.textContent = state.fetchJobId
+        ? "初回スキャンを自動実行しています。取得できた銘柄から順に表示されます..."
+        : "まだ実データが取得されていません。下のボタンからYahoo Financeの実データスキャンを開始してください。";
+      emptyBtn.classList.toggle("hidden", Boolean(state.fetchJobId));
     } else {
       emptyText.textContent =
-        "現在の条件に一致する銘柄がありません。上部のプリセット切替やフィルタ調整、「全取得済」タブで各銘柄の数値を確認できます。";
+        "現在の条件に一致する銘柄がありません。上部のプリセット・チェックボックスやフィルタ条件を調整してください。";
       emptyBtn.classList.add("hidden");
     }
     return;
@@ -858,7 +1058,6 @@ function renderResults() {
 
   for (const r of rows) {
     const mosCls = r.margin_of_safety !== null && r.margin_of_safety > 0 ? "val-pos" : "val-neg";
-    const upCls = r.upside_pct !== null && r.upside_pct > 0 ? "val-pos" : "val-neg";
     const eqCls =
       r.equity_ratio === null
         ? ""
@@ -876,7 +1075,7 @@ function renderResults() {
     const ocfCls = r.ocf_oku !== null && r.ocf_oku > 0 ? "val-pos" : r.ocf_oku !== null ? "val-neg" : "";
 
     const gCapHtml = r.g_capped ? `<span class="cap-tag" title="${escapeHtml(r.g_cap_reason || "")}">上限</span>` : "";
-    const gRawSub = r.g_raw !== null ? `<span class="sub-tag">実績 ${fmtPct(r.g_raw, 1)}</span>` : "";
+    const gRawSub = r.g_raw !== null ? `<span class="sub-tag">トレンド ${fmtPct(r.g_raw, 1)}</span>` : "";
     const opMetricSub =
       r.op_metric_label !== "営業利益"
         ? `<span class="sub-tag">${escapeHtml(r.op_metric_label)}</span>`
@@ -886,9 +1085,28 @@ function renderResults() {
       r.total_ocf_years > 0
         ? `<span class="sub-tag">${r.consecutive_positive_ocf_years}/${r.total_ocf_years}期+</span>`
         : "";
-    const statusHtml = r.passes_all
-      ? `<span class="badge-pass">✓ 合格</span>`
-      : `<span class="badge-fail">対象外</span><span class="fail-reason-text">${escapeHtml(r.fail_reasons.slice(0, 2).join(" / "))}</span>`;
+
+    const chinaBadge = r.china_risk
+      ? `<span class="badge-china" title="${escapeHtml(r.china_risk_reason || "外需・中国関連")}">外需・中国注意</span>`
+      : "";
+    const spikeBadge = r.single_year_div_spike
+      ? `<span class="badge-spike" title="直近配当が前年比 ${fmtPct(r.single_year_div_spike_pct, 0, true)} 急増（理論株価はトレンド安定化済）">単年急増注意</span>`
+      : "";
+    const nonCutText = r.consecutive_non_cut_years > 0 ? `非減配 ${r.consecutive_non_cut_years}年` : "直近減配あり";
+    const nonCutBadge =
+      r.consecutive_non_cut_years >= 5
+        ? `<span class="badge-noncut">${nonCutText}</span>`
+        : `<span class="sub-tag">${nonCutText}</span>`;
+    const googleUrl = chinaGoogleSearchUrl(r.name);
+
+    const statusBadgesHtml = `
+      <div class="badge-row">
+        ${r.passes_all ? `<span class="badge-pass">✓ 合格</span>` : `<span class="badge-fail">対象外</span>`}
+        ${chinaBadge}
+        ${spikeBadge}
+      </div>
+      ${!r.passes_all && r.fail_reasons.length ? `<span class="fail-reason-text">${escapeHtml(r.fail_reasons.slice(0, 2).join(" / "))}</span>` : ""}
+    `;
 
     // 1) Desktop Table Row
     const tr = document.createElement("tr");
@@ -897,15 +1115,15 @@ function renderResults() {
       <td><span class="code-badge">${escapeHtml(r.short_code)}</span></td>
       <td>
         <div class="stock-name-cell">
-          <span class="stock-name">${escapeHtml(r.name)}</span>
+          <a class="stock-name-link" href="${googleUrl}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="Googleで「${escapeHtml(r.name)} 中国 売上比率」を検索">${escapeHtml(r.name)} <span class="ext-arrow">↗</span></a>
           <span class="stock-sector">${escapeHtml(r.sector)}</span>
         </div>
       </td>
       <td class="num">${fmtYen(r.current_price)}</td>
-      <td class="num"><strong>${fmtYen(r.intrinsic_price)}</strong></td>
-      <td class="num ${mosCls}">${fmtPct(r.margin_of_safety, 1, true)}</td>
-      <td class="num ${upCls}">${fmtPct(r.upside_pct, 1, true)}</td>
+      <td class="num"><strong>${fmtYen(r.intrinsic_price)}</strong>${r.d0_stabilized ? `<span class="sub-tag">急増補正済</span>` : ""}</td>
+      <td class="num ${mosCls}">${fmtPct(r.margin_of_safety, 1, true)}<span class="sub-tag">上昇 ${fmtPct(r.upside_pct, 0, true)}</span></td>
       <td class="num">${fmtPct(r.dividend_yield, 2)}<span class="sub-tag">${r.d0 !== null ? `¥${r.d0}` : ""}</span></td>
+      <td class="num">${nonCutBadge}<span class="div-trend-str">${escapeHtml(r.div_trend_5y_str || "—")}</span></td>
       <td class="num">${fmtPct(r.g_used, 2)}${gCapHtml}${gRawSub}</td>
       <td class="num">${fmtOku(r.op_income_oku)}${opMetricSub}</td>
       <td class="num">${fmtPct(r.op_margin, 1)}</td>
@@ -918,7 +1136,7 @@ function renderResults() {
           <div class="score-bar"><div class="score-bar-fill" style="width:${Math.min(100, r.score)}%"></div></div>
         </div>
       </td>
-      <td>${statusHtml}</td>
+      <td>${statusBadgesHtml}</td>
     `;
     tr.addEventListener("click", () => openDrawer(r));
     tbody.appendChild(tr);
@@ -926,6 +1144,10 @@ function renderResults() {
     // 2) Mobile Stock Card (<= 768px)
     const card = document.createElement("article");
     card.className = `stock-card${r.passes_all ? " card-pass" : ""}`;
+    const warnRowHtml =
+      chinaBadge || spikeBadge
+        ? `<div class="sc-warn-row">${chinaBadge}${spikeBadge}</div>`
+        : "";
     card.innerHTML = `
       <div class="sc-top">
         <div class="sc-title-block">
@@ -933,7 +1155,9 @@ function renderResults() {
             <span class="code-badge">${escapeHtml(r.short_code)}</span>
             <span class="stock-sector">${escapeHtml(r.sector)}</span>
           </div>
-          <div class="sc-name">${escapeHtml(r.name)}</div>
+          <div class="sc-name">
+            <a class="stock-name-link" href="${googleUrl}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="Googleで中国売上比率を検索">${escapeHtml(r.name)} <span class="ext-arrow">↗</span></a>
+          </div>
         </div>
         <div class="sc-badges">
           <span class="sc-score-pill">スコア ${r.score.toFixed(0)}</span>
@@ -941,9 +1165,11 @@ function renderResults() {
         </div>
       </div>
 
+      ${warnRowHtml}
+
       <div class="sc-val-strip">
         <div class="sc-prices">
-          <span class="sc-price-label">現在株価 → 理論株価 P*</span>
+          <span class="sc-price-label">現在株価 → 理論株価 P*${r.d0_stabilized ? " (急増補正)" : ""}</span>
           <span class="sc-price-main">${fmtYen(r.current_price)} → <strong>${fmtYen(r.intrinsic_price)}</strong></span>
         </div>
         <div class="sc-gap-box">
@@ -970,6 +1196,11 @@ function renderResults() {
         </div>
       </div>
 
+      <div class="sc-div-strip">
+        <span><strong>${nonCutText}</strong></span>
+        <span class="div-trend-str">5年配当: ${escapeHtml(r.div_trend_5y_str || "—")}</span>
+      </div>
+
       <div class="sc-footer">
         <span>営業利益率 ${fmtPct(r.op_margin, 1)} ・ 適用g ${fmtPct(r.g_used, 2)}${r.g_capped ? "(上限)" : ""}</span>
         <span>詳細を見る ›</span>
@@ -994,7 +1225,11 @@ function renderCharts() {
 
 function renderScatterChart(container) {
   const params = readParamsFromUI();
-  const points = state.results.filter(
+  let source = state.results;
+  if (el("excludeChinaRisk").checked) source = source.filter((r) => !r.china_risk);
+  if (el("require5yNonCut").checked) source = source.filter((r) => r.no_cut_5y);
+
+  const points = source.filter(
     (r) => r.op_margin !== null && r.margin_of_safety !== null && r.margin_of_safety > -1.5 && r.margin_of_safety < 1.2
   );
 
@@ -1027,23 +1262,23 @@ function renderScatterChart(container) {
   for (let i = 0; i <= 5; i++) {
     const xv = xMin + ((xMax - xMin) * i) / 5;
     const gx = sx(xv);
-    gridSvg += `<line x1="${gx}" y1="${pad.top}" x2="${gx}" y2="${pad.top + plotH}" stroke="#e2e8f0" stroke-width="1"/>`;
+    gridSvg += `<line x1="${gx}" y1="${pad.top}" x2="${gx}" y2="${pad.top + plotH}" stroke="#e2e8e4" stroke-width="1"/>`;
     gridSvg += `<text x="${gx}" y="${H - 20}" text-anchor="middle" font-size="11" fill="#64748b">${xv.toFixed(0)}%</text>`;
   }
   for (let i = 0; i <= 4; i++) {
     const yv = yMin + ((yMax - yMin) * i) / 4;
     const gy = sy(yv);
-    gridSvg += `<line x1="${pad.left}" y1="${gy}" x2="${pad.left + plotW}" y2="${gy}" stroke="#e2e8f0" stroke-width="1"/>`;
+    gridSvg += `<line x1="${pad.left}" y1="${gy}" x2="${pad.left + plotW}" y2="${gy}" stroke="#e2e8e4" stroke-width="1"/>`;
     gridSvg += `<text x="${pad.left - 7}" y="${gy + 4}" text-anchor="end" font-size="11" fill="#64748b">${yv.toFixed(0)}%</text>`;
   }
 
   const qx = Math.max(pad.left, Math.min(pad.left + plotW, threshX));
   const qy = Math.max(pad.top, Math.min(pad.top + plotH, threshY));
   const quadSvg = `
-    <rect x="${qx}" y="${pad.top}" width="${Math.max(0, pad.left + plotW - qx)}" height="${Math.max(0, qy - pad.top)}" fill="rgba(16, 185, 129, 0.08)"/>
-    <line x1="${qx}" y1="${pad.top}" x2="${qx}" y2="${pad.top + plotH}" stroke="#059669" stroke-dasharray="4 4" stroke-width="1.3"/>
-    <line x1="${pad.left}" y1="${qy}" x2="${pad.left + plotW}" y2="${qy}" stroke="#059669" stroke-dasharray="4 4" stroke-width="1.3"/>
-    <text x="${pad.left + plotW - 6}" y="${pad.top + 14}" text-anchor="end" font-size="11" font-weight="700" fill="#059669">★ 割安 × 高収益</text>
+    <rect x="${qx}" y="${pad.top}" width="${Math.max(0, pad.left + plotW - qx)}" height="${Math.max(0, qy - pad.top)}" fill="rgba(15, 81, 50, 0.07)"/>
+    <line x1="${qx}" y1="${pad.top}" x2="${qx}" y2="${pad.top + plotH}" stroke="#0f5132" stroke-dasharray="4 4" stroke-width="1.3"/>
+    <line x1="${pad.left}" y1="${qy}" x2="${pad.left + plotW}" y2="${qy}" stroke="#0f5132" stroke-dasharray="4 4" stroke-width="1.3"/>
+    <text x="${pad.left + plotW - 6}" y="${pad.top + 14}" text-anchor="end" font-size="11" font-weight="700" fill="#0f5132">★ 割安 × 高収益</text>
   `;
 
   let dotsSvg = "";
@@ -1053,9 +1288,9 @@ function renderScatterChart(container) {
     const cy = sy(p.margin_of_safety * 100);
     const rSize = p.op_income_oku ? Math.max(4.5, Math.min(11.5, 4.0 + Math.log10(Math.max(10, p.op_income_oku)) * 1.9)) : 5.5;
     let color = "#94a3b8";
-    if (p.passes_all) color = "#059669";
-    else if (p.passes_valuation) color = "#d97706";
-    else if (p.passes_op && p.passes_health) color = "#3b82f6";
+    if (p.passes_all) color = "#0f5132";
+    else if (p.passes_valuation) color = "#d4af37";
+    else if (p.passes_op && p.passes_health) color = "#2563eb";
 
     const showLabel = p.passes_all && labeledPassCount < (isNarrow ? 10 : 18);
     if (showLabel) labeledPassCount += 1;
@@ -1087,8 +1322,8 @@ function renderScatterChart(container) {
         <strong>${escapeHtml(item.short_code)} ${escapeHtml(item.name)}</strong><br/>
         現在値: ${fmtYen(item.current_price)} → 理論値: ${fmtYen(item.intrinsic_price)}<br/>
         割安度: ${fmtPct(item.margin_of_safety, 1, true)} / 営業利益率: ${fmtPct(item.op_margin, 1)}<br/>
-        自己資本比率: ${fmtPct(item.equity_ratio, 1)} / 配当性向: ${fmtPct(item.payout_ratio, 1)}<br/>
-        営業CF: ${fmtOku(item.ocf_oku)}
+        自己資本比率: ${fmtPct(item.equity_ratio, 1)} / 非減配: ${item.consecutive_non_cut_years}年<br/>
+        5年配当: ${escapeHtml(item.div_trend_5y_str || "—")}
       `;
       tooltip.classList.remove("hidden");
       positionTooltip(e, tooltip, container);
@@ -1100,9 +1335,13 @@ function renderScatterChart(container) {
 }
 
 function renderValuationBarChart(container) {
-  let items = state.results.filter((r) => r.passes_all && r.intrinsic_price && r.current_price);
+  let source = state.results;
+  if (el("excludeChinaRisk").checked) source = source.filter((r) => !r.china_risk);
+  if (el("require5yNonCut").checked) source = source.filter((r) => r.no_cut_5y);
+
+  let items = source.filter((r) => r.passes_all && r.intrinsic_price && r.current_price);
   if (!items.length) {
-    items = state.results.filter((r) => r.intrinsic_price && r.current_price).slice(0, 10);
+    items = source.filter((r) => r.intrinsic_price && r.current_price).slice(0, 10);
   } else {
     items = items.slice(0, 10);
   }
@@ -1114,7 +1353,7 @@ function renderValuationBarChart(container) {
   const isNarrow = window.innerWidth <= 768;
   const W = isNarrow ? 500 : 900;
   const rowH = 28;
-  const pad = { top: 14, right: isNarrow ? 76 : 150, bottom: 20, left: isNarrow ? 125 : 165 };
+  const pad = { top: 14, right: isNarrow ? 76 : 155, bottom: 20, left: isNarrow ? 125 : 165 };
   const H = pad.top + pad.bottom + items.length * rowH;
   const plotW = W - pad.left - pad.right;
 
@@ -1126,14 +1365,14 @@ function renderValuationBarChart(container) {
     const y = pad.top + idx * rowH;
     const up = (item.upside_pct || 0) * 100;
     const bw = Math.max(3, sx(up) - pad.left);
-    const barColor = item.passes_all ? "#059669" : "#3b82f6";
+    const barColor = item.passes_all ? "#0f5132" : "#2563eb";
     const rightTxt = isNarrow
       ? `+${up.toFixed(0)}%`
       : `+${up.toFixed(1)}% (${fmtYen(item.current_price)} → ${fmtYen(item.intrinsic_price)})`;
     rowsSvg += `
       <g class="bar-row" data-code="${escapeHtml(item.code)}" style="cursor:pointer">
         <text x="${pad.left - 8}" y="${y + 17}" text-anchor="end" font-size="11.5" font-weight="600" fill="#0f172a">${escapeHtml(item.short_code)} ${escapeHtml(item.name.slice(0, isNarrow ? 6 : 10))}</text>
-        <rect x="${pad.left}" y="${y + 5}" width="${plotW}" height="16" rx="4" fill="#f1f5f9"/>
+        <rect x="${pad.left}" y="${y + 5}" width="${plotW}" height="16" rx="4" fill="#eef2ef"/>
         <rect x="${pad.left}" y="${y + 5}" width="${bw}" height="16" rx="4" fill="${barColor}"/>
         <text x="${pad.left + bw + 6}" y="${y + 17}" font-size="11.5" font-weight="700" fill="${barColor}">${rightTxt}</text>
       </g>
@@ -1152,7 +1391,7 @@ function positionTooltip(e, tooltip, container) {
   const rect = container.getBoundingClientRect();
   let left = e.clientX - rect.left + 14;
   let top = e.clientY - rect.top - 10;
-  if (left + 250 > rect.width) left = e.clientX - rect.left - 250;
+  if (left + 260 > rect.width) left = e.clientX - rect.left - 260;
   if (top < 0) top = 6;
   tooltip.style.left = `${left}px`;
   tooltip.style.top = `${top}px`;
@@ -1168,17 +1407,25 @@ function openDrawer(r) {
   srcBadge.className = "source-pill source-live";
 
   const mosCls = r.margin_of_safety !== null && r.margin_of_safety > 0 ? "val-pos" : "val-neg";
+  const googleUrl = chinaGoogleSearchUrl(r.name);
 
-  const checksHtml = r.passes_all
-    ? `<div class="check-item check-ok">✓ ゴードン成長モデル・営業利益・財務健全性（自己資本比率 / 配当性向 / 営業CF）の全条件を満たしています。</div>`
+  let checksHtml = r.passes_all
+    ? `<div class="check-item check-ok">✓ ゴードン成長モデル・営業利益・財務健全性の全条件を満たしています。</div>`
     : r.fail_reasons
         .map((reason) => `<div class="check-item check-ng">✕ ${escapeHtml(reason)}</div>`)
         .join("");
 
+  if (r.china_risk) {
+    checksHtml += `<div class="check-item check-warn">⚠ 外需・中国注意（${escapeHtml(r.china_risk_reason || "外需業種")}）：中国景気・輸出規制の影響を確認してください。</div>`;
+  }
+  if (r.single_year_div_spike) {
+    checksHtml += `<div class="check-item check-warn">⚠ 単年急増注意（直近配当 ${fmtPct(r.single_year_div_spike_pct, 0, true)}）：特別・記念配当による過大評価を防ぐため、理論株価の基準配当をトレンド補正しています。</div>`;
+  }
+
   let sensHtml = `<p class="help-text">理論株価が算出できないため感応度表を表示できません。</p>`;
   if (r.sensitivity && r.sensitivity.rows && r.sensitivity.rows.length) {
     const gHeaders = r.sensitivity.g_values
-      .map((g, i) => `<th${i === 2 ? ' style="color:#2563eb"' : ""}>g=${(g * 100).toFixed(2)}%</th>`)
+      .map((g, i) => `<th${i === 2 ? ' style="color:#0f5132"' : ""}>g=${(g * 100).toFixed(2)}%</th>`)
       .join("");
     const bodyRows = r.sensitivity.rows
       .map((row, ri) => {
@@ -1190,7 +1437,7 @@ function openDrawer(r) {
             return `<td class="${cls}${active}">¥${Math.round(cell.price).toLocaleString("ja-JP")}</td>`;
           })
           .join("");
-        return `<tr><th${ri === 2 ? ' style="color:#2563eb"' : ""}>r=${(row.r * 100).toFixed(2)}%</th>${tds}</tr>`;
+        return `<tr><th${ri === 2 ? ' style="color:#0f5132"' : ""}>r=${(row.r * 100).toFixed(2)}%</th>${tds}</tr>`;
       })
       .join("");
     sensHtml = `
@@ -1200,7 +1447,7 @@ function openDrawer(r) {
           <tbody>${bodyRows}</tbody>
         </table>
       </div>
-      <p class="help-text">緑＝現在株価(${fmtYen(r.current_price)})より割安。青枠が現在の設定値です。</p>
+      <p class="help-text">緑＝現在株価(${fmtYen(r.current_price)})より割安。深緑枠が現在の設定値です。</p>
     `;
   }
 
@@ -1221,18 +1468,23 @@ function openDrawer(r) {
     </div>
 
     <div class="detail-section">
-      <h3>スクリーニング判定</h3>
+      <h3>スクリーニング判定・リスク注意</h3>
       <div class="check-list">${checksHtml}</div>
+      <a class="china-search-cta" href="${googleUrl}" target="_blank" rel="noopener noreferrer">
+        🔍 Googleで「${escapeHtml(r.name)} 中国 売上比率」を調べる ↗
+      </a>
     </div>
 
     <div class="detail-section">
-      <h3>ゴードン成長モデル計算内訳</h3>
+      <h3>配当履歴チェック・ゴードン成長モデル内訳</h3>
       <div class="calc-breakdown">
-        <div class="calc-line"><span>基準年間配当 D<sub>0</sub>（${escapeHtml(r.d0_source)}）</span><strong>${fmtYen(r.d0)}（利回り ${fmtPct(r.dividend_yield, 2)}）</strong></div>
-        <div class="calc-line"><span>過去配当成長率 CAGR（${r.cagr_start_year || "-"}〜${r.cagr_end_year || "-"}年）</span><strong>${fmtPct(r.g_raw, 2)}</strong></div>
+        <div class="calc-line"><span>非減配年数（最大10年）</span><strong>${r.consecutive_non_cut_years}年連続（取得履歴 ${r.div_history_years || 0}年分）</strong></div>
+        <div class="calc-line"><span>過去5年間の年間配当推移</span><strong class="div-trend-str">${escapeHtml(r.div_trend_5y_str || "—")}</strong></div>
+        <div class="calc-line"><span>年間配当 D<sub>0</sub>（${escapeHtml(r.d0_source)}）</span><strong>${fmtYen(r.d0)}${r.d0_stabilized ? ` → 理論計算用 ${fmtYen(r.d0_effective)}（単年急増補正）` : ""}</strong></div>
+        <div class="calc-line"><span>過去トレンド配当成長率 g（${r.cagr_start_year || "-"}〜${r.cagr_end_year || "-"}年ならし）</span><strong>${fmtPct(r.g_raw, 2)}</strong></div>
         <div class="calc-line"><span>適用配当成長率 g</span><strong>${fmtPct(r.g_used, 2)} ${r.g_cap_reason ? `(${escapeHtml(r.g_cap_reason)})` : ""}</strong></div>
         <div class="calc-line"><span>要求収益率 r / 市場織込 g</span><strong>r=${fmtPct(r.discount_rate, 2)} / 逆算g=${fmtPct(r.implied_g, 2)}</strong></div>
-        <div class="calc-line"><span>予想上昇余地（(P*−P)/P）</span><strong class="${mosCls}">${fmtPct(r.upside_pct, 1, true)}</strong></div>
+        <div class="calc-line"><span>配当利回り / 上昇余地</span><strong>利回り ${fmtPct(r.dividend_yield, 2)} / 上昇余地 ${fmtPct(r.upside_pct, 1, true)}</strong></div>
         <div class="calc-line"><span>参考バリュエーション</span><strong>PER ${r.per ?? "—"}倍 / PBR ${r.pbr ?? "—"}倍 / ROE ${fmtPct(r.roe, 1)}</strong></div>
       </div>
     </div>
@@ -1249,7 +1501,7 @@ function openDrawer(r) {
     </div>
 
     <div class="detail-section">
-      <h3>配当・営業利益・営業CFの推移</h3>
+      <h3>配当（最大10年）・営業利益・営業CFの推移</h3>
       <div class="mini-charts-grid-3">
         <div class="mini-chart-box">
           <h4>年間配当金（円/株）</h4>
@@ -1274,9 +1526,9 @@ function openDrawer(r) {
 
   renderMiniBarChart(
     el("miniDivChart"),
-    (r.annual_dividends || []).slice(-6).map((d) => ({ label: String(d.year), value: d.amount })),
-    "#2563eb",
-    (v) => `¥${v >= 100 ? Math.round(v) : v.toFixed(1)}`
+    (r.annual_dividends || []).slice(-10).map((d) => ({ label: String(d.year).slice(-2), value: d.amount })),
+    "#d4af37",
+    (v) => `${v >= 100 ? Math.round(v) : v.toFixed(v >= 10 ? 0 : 1)}`
   );
 
   renderMiniBarChart(
@@ -1285,7 +1537,7 @@ function openDrawer(r) {
       label: String(f.year),
       value: f.operating_income !== null ? f.operating_income / 1e8 : 0,
     })),
-    "#059669",
+    "#0f5132",
     (v) => `${Math.round(v).toLocaleString("ja-JP")}`
   );
 
@@ -1295,7 +1547,7 @@ function openDrawer(r) {
       label: String(c.year),
       value: c.operating_cf !== null ? c.operating_cf / 1e8 : 0,
     })),
-    "#4f46e5",
+    "#2563eb",
     (v) => `${Math.round(v).toLocaleString("ja-JP")}`
   );
 
@@ -1312,7 +1564,7 @@ function renderMiniBarChart(container, data, color, fmtVal) {
   }
   const W = 320;
   const H = 148;
-  const pad = { top: 24, right: 10, bottom: 26, left: 10 };
+  const pad = { top: 24, right: 8, bottom: 26, left: 8 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
 
@@ -1323,11 +1575,12 @@ function renderMiniBarChart(container, data, color, fmtVal) {
   const downH = pad.top + plotH - zeroY;
 
   const slot = plotW / data.length;
-  const bw = Math.min(34, slot * 0.56);
+  const bw = Math.min(34, slot * 0.6);
+  const valFontSize = data.length > 7 ? 8.5 : 10;
 
   let bars = "";
   if (hasNeg) {
-    bars += `<line x1="${pad.left}" y1="${zeroY}" x2="${W - pad.right}" y2="${zeroY}" stroke="#cbd5e1" stroke-width="1"/>`;
+    bars += `<line x1="${pad.left}" y1="${zeroY}" x2="${W - pad.right}" y2="${zeroY}" stroke="#cbd5d0" stroke-width="1"/>`;
   }
 
   data.forEach((d, i) => {
@@ -1347,9 +1600,9 @@ function renderMiniBarChart(container, data, color, fmtVal) {
     }
     const fill = isNeg ? "#e11d48" : color;
     bars += `
-      <rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="4" fill="${fill}"/>
-      <text x="${x + bw / 2}" y="${labelY}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${isNeg ? "#e11d48" : "#334155"}">${fmtVal(d.value)}</text>
-      <text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle" font-size="10.5" fill="#64748b">${escapeHtml(d.label)}</text>
+      <rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="3.5" fill="${fill}"/>
+      <text x="${x + bw / 2}" y="${labelY}" text-anchor="middle" font-size="${valFontSize}" font-weight="700" fill="${isNeg ? "#e11d48" : "#334155"}">${fmtVal(d.value)}</text>
+      <text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle" font-size="9.5" fill="#64748b">${escapeHtml(d.label)}</text>
     `;
   });
 

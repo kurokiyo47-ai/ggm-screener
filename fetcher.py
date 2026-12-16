@@ -182,6 +182,12 @@ class StorageManager:
     def cache_stats(self) -> Dict[str, Any]:
         return self.db.stats(min_schema_version=SCHEMA_VERSION)
 
+    def get_cache_age_hours(self) -> Optional[float]:
+        st = self.db.stats(min_schema_version=SCHEMA_VERSION)
+        if not st.get("cached_live_count") or not st.get("latest_ts"):
+            return None
+        return round((time.time() - float(st["latest_ts"])) / 3600.0, 2)
+
 
 def _extract_statement_row(df: Any, candidates: List[str]) -> Tuple[Optional[Any], Optional[str]]:
     if df is None or getattr(df, "empty", True):
@@ -243,7 +249,8 @@ def fetch_single_ticker_yfinance(
 
     current_year = datetime.now().year
     annual_dividends = compute_annual_dividends_from_events(div_events, current_year=current_year)
-    annual_dividends = annual_dividends[-8:]
+    # Retain up to 11 completed years so 10-year consecutive non-cut streak and 5-year trend can be evaluated
+    annual_dividends = annual_dividends[-11:]
 
     sector_en = str(info.get("sector") or "")
     sector_jp = jpx_meta.get("sector") or preset_meta.get("sector") or _translate_sector(sector_en)

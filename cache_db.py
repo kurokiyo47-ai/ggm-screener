@@ -167,6 +167,7 @@ class SQLiteCache:
         return {
             "cached_live_count": count,
             "last_updated": latest_iso,
+            "latest_ts": latest_ts if latest_ts > 0 else None,
         }
 
     def clear_all(self) -> int:

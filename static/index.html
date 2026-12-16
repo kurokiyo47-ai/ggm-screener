@@ -3,37 +3,94 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>ゴードン成長スクリーナー JP</title>
-  <!-- PWA / iOS Standalone App Meta -->
+  <title>GGM SCREENER | 割安 × 高収益株スクリーナー</title>
+  <!-- PWA / iOS Standalone App Meta (Pure White Splash & Default Dark Status Bar Text) -->
   <link rel="manifest" href="/manifest.json" />
   <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/icon-180.png" />
+  <link rel="apple-touch-startup-image" href="/static/icons/splash-1170x2532.png" />
   <link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32.png" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="GGMスクリーナー" />
-  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="GGM SCREENER" />
+  <meta name="theme-color" content="#ffffff" />
   <meta name="format-detection" content="telephone=no" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
+  <!-- Pure White Launch Splash Screen Overlay (1.5s fade-out + peeking gold coin animation) -->
+  <div id="splashOverlay" class="splash-overlay" role="dialog" aria-label="起動画面">
+    <div class="splash-inner">
+      <div class="splash-icon-wrap" aria-hidden="true">
+        <svg class="splash-logo-svg" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="coinGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#f4d97a" />
+              <stop offset="50%" stop-color="#d4af37" />
+              <stop offset="100%" stop-color="#b48c1e" />
+            </linearGradient>
+            <clipPath id="coinClip">
+              <circle cx="136" cy="74" r="35" />
+            </clipPath>
+          </defs>
+          <!-- Pure white card base -->
+          <rect x="14" y="14" width="172" height="172" rx="40" fill="#ffffff" />
+
+          <!-- Peeking Gold Coin behind right side of GGM -->
+          <g class="splash-coin-group">
+            <circle cx="138" cy="76" r="35" fill="rgba(15, 81, 50, 0.09)" />
+            <circle cx="136" cy="74" r="35" fill="url(#coinGrad)" stroke="#a8841c" stroke-width="2.5" />
+            <circle cx="136" cy="74" r="28" fill="none" stroke="#f7e49c" stroke-width="1.6" />
+            <!-- Glossy shine sweep -->
+            <g clip-path="url(#coinClip)">
+              <rect class="splash-coin-shine" x="86" y="24" width="18" height="105" fill="rgba(255,255,255,0.58)" transform="rotate(-32 136 74)" />
+            </g>
+            <text x="142" y="84" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-weight="800" font-size="31" fill="#fffdf0">¥</text>
+            <!-- Sparkle glint -->
+            <path class="splash-sparkle" d="M163 40 L165.5 46.5 L172 49 L165.5 51.5 L163 58 L160.5 51.5 L154 49 L160.5 46.5 Z" fill="#f4d97a" stroke="#a8841c" stroke-width="1" />
+          </g>
+
+          <!-- Bold GGM in Deep Green with crisp white halo so coin peeks naturally from behind -->
+          <text x="88" y="110" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Hiragino Sans', sans-serif" font-weight="900" font-size="43" fill="#ffffff" stroke="#ffffff" stroke-width="11" stroke-linejoin="round">GGM</text>
+          <text x="88" y="110" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Hiragino Sans', sans-serif" font-weight="900" font-size="43" fill="#0f5132">GGM</text>
+
+          <!-- Upward growth line -->
+          <polyline points="38,154 74,140 106,146 152,118" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" />
+          <polyline points="38,154 74,140 106,146 152,118" fill="none" stroke="#0f5132" stroke-width="6.8" stroke-linecap="round" stroke-linejoin="round" />
+          <polygon points="164,111 146,112 154,126" fill="#0f5132" />
+          <circle cx="38" cy="154" r="4" fill="#ffffff" stroke="#0f5132" stroke-width="2.4" />
+          <circle cx="74" cy="140" r="4" fill="#ffffff" stroke="#0f5132" stroke-width="2.4" />
+          <circle cx="106" cy="146" r="4" fill="#ffffff" stroke="#0f5132" stroke-width="2.4" />
+
+          <!-- Outer deep-green iOS rounded square border -->
+          <rect x="14" y="14" width="172" height="172" rx="40" fill="none" stroke="#0f5132" stroke-width="7.5" />
+        </svg>
+      </div>
+      <div class="splash-title">GGM SCREENER</div>
+      <div class="splash-tagline">割安 × 高収益株を瞬時に発掘</div>
+    </div>
+  </div>
+
   <header class="topbar">
     <div class="topbar-left">
       <img src="/static/icons/icon-180.png" alt="GGM" class="brand-icon-img" />
       <div class="brand-copy">
-        <h1 class="brand-title">ゴードン成長スクリーナー <span class="badge-jp">日本株</span></h1>
-        <p class="brand-sub">理論株価 × 営業利益 × 自己資本比率・配当性向・営業CF</p>
+        <h1 class="brand-title">GGM SCREENER <span class="badge-jp">日本株</span></h1>
+        <p class="brand-sub">割安 × 高収益株を瞬時に発掘（理論株価・財務・配当履歴・中国リスク）</p>
       </div>
     </div>
     <div class="topbar-actions">
       <div id="cacheStatusPill" class="status-pill status-sample">データ確認中...</div>
+      <button id="btnSoundToggle" class="btn-icon-circle" title="効果音 ON/OFF（ON時にチャリン♪試し鳴らし）" aria-label="効果音 ON/OFF">
+        <span id="soundIcon">🔊</span>
+      </button>
       <button id="btnFetchLive" class="btn btn-primary desktop-only" title="未取得銘柄を待機時間付きで順次Yahoo Financeから取得・キャッシュ">
         <span class="btn-icon">▶</span> スキャン開始 / 続きから
       </button>
-      <button id="btnRefreshPassed" class="btn btn-secondary desktop-only" title="現在合格している銘柄のみ最新の株価・指標を再取得">
-        ↻ 合格銘柄を更新
+      <button id="btnRefreshPassed" class="btn btn-outline desktop-only" title="現在合格している銘柄のみ最新の株価・指標を再取得">
+        ↻ 合格更新
       </button>
-      <button id="btnExportCsv" class="btn btn-secondary desktop-only" title="表示中の条件でCSVダウンロード（Excel対応）">
-        ↓ CSV出力
+      <button id="btnExportCsv" class="btn btn-outline desktop-only" title="表示中の条件でCSVダウンロード（Excel対応）">
+        ↓ CSV
       </button>
     </div>
   </header>
@@ -132,7 +189,7 @@
 
           <div class="formula-box">
             <div class="formula-math">P* = D<sub>0</sub> × (1 + g) / (r − g)</div>
-            <div class="formula-note" id="formulaSummary">r = 7.00%, g上限 = 3.50%</div>
+            <div class="formula-note" id="formulaSummary">r = 7.00%, g上限 = 3.50%（5年トレンドならし）</div>
           </div>
 
           <div class="slider-group">
@@ -154,11 +211,11 @@
           </div>
 
           <div class="form-group">
-            <label for="gYears">過去配当成長率 (CAGR) 集計期間</label>
+            <label for="gYears">過去配当トレンド集計期間</label>
             <select id="gYears" class="select-input">
               <option value="3">過去 3年間</option>
               <option value="4">過去 4年間</option>
-              <option value="5" selected>過去 5年間（推奨）</option>
+              <option value="5" selected>過去 5年間（トレンドならし推奨）</option>
             </select>
           </div>
 
@@ -325,7 +382,7 @@
             <input type="checkbox" id="forceRefreshCheck" />
             <span>キャッシュ無視で強制再取得する</span>
           </label>
-          <p class="help-text">※50銘柄ごとにクールダウン、429検知時は全ワーカー自動バックオフ待機します。1銘柄ごとにSQLite保存するため途中停止しても続きから再開できます。</p>
+          <p class="help-text">※起動時にキャッシュが空または古い場合は裏側で自動スキャンが始まります。1銘柄ごとにSQLite保存するため途中停止しても続きから再開できます。</p>
         </section>
       </div>
 
@@ -336,28 +393,40 @@
 
     <!-- Main Dashboard -->
     <main class="main-content">
-      <!-- One-tap Quick Condition Presets -->
-      <section class="quick-preset-bar" aria-label="ワンタップ条件プリセット">
-        <span class="quick-preset-label">条件プリセット</span>
-        <div class="quick-preset-pills">
-          <button class="preset-pill active" data-preset-key="default">
-            <span class="pill-dot"></span>デフォルト
-          </button>
-          <button class="preset-pill" data-preset-key="ironclad">
-            <span class="pill-dot"></span>鉄壁高配当
-          </button>
-          <button class="preset-pill" data-preset-key="cashflow">
-            <span class="pill-dot"></span>キャッシュ創出力重視
-          </button>
+      <!-- Top Filter Bar: One-Tap Presets + Domestic (China-Risk) & 5Y Non-Cut Toggles -->
+      <section class="top-filter-card" aria-label="クイック条件フィルター">
+        <div class="quick-preset-row">
+          <span class="quick-preset-label">条件プリセット</span>
+          <div class="quick-preset-pills">
+            <button class="preset-pill active" data-preset-key="default">
+              <span class="pill-dot"></span>デフォルト
+            </button>
+            <button class="preset-pill" data-preset-key="ironclad">
+              <span class="pill-dot"></span>鉄壁高配当
+            </button>
+            <button class="preset-pill" data-preset-key="cashflow">
+              <span class="pill-dot"></span>キャッシュ創出力重視
+            </button>
+          </div>
+        </div>
+        <div class="quick-toggle-row">
+          <label class="quick-switch-chip" for="excludeChinaRisk">
+            <input type="checkbox" id="excludeChinaRisk" />
+            <span>内需中心のみ表示（中国関連注意を除外）</span>
+          </label>
+          <label class="quick-switch-chip" for="require5yNonCut">
+            <input type="checkbox" id="require5yNonCut" />
+            <span>過去5年減配なしのみ表示</span>
+          </label>
         </div>
       </section>
 
       <div id="sampleNoticeBanner" class="notice-banner hidden">
         <div class="notice-copy">
           <strong id="noticeTitle">実データをスキャンして割安優良株を抽出します。</strong>
-          <span id="noticeSub">「スキャン開始」を押すとYahoo Financeから最新財務データを段階取得し、SQLiteにキャッシュ保存します。</span>
+          <span id="noticeSub">キャッシュが空または古い場合は自動でスキャンが開始されます。</span>
         </div>
-        <button id="btnBannerFetch" class="btn btn-small btn-primary">スキャン開始</button>
+        <button id="btnBannerFetch" class="btn btn-small btn-primary">▶ 続きから取得</button>
       </div>
 
       <!-- KPI Summary Cards -->
@@ -413,7 +482,7 @@
       <section class="card table-card">
         <div class="card-header table-controls">
           <div class="tab-group">
-            <button class="tab-btn active" data-filter-tab="passed" id="tabPassed">合格のみ (0)</button>
+            <button class="tab-btn active" data-filter-tab="passed" id="tabPassed">合格 (0)</button>
             <button class="tab-btn" data-filter-tab="all" id="tabAll">全取得済 (0)</button>
             <button class="tab-btn" data-filter-tab="val_only" id="tabValOnly">割安のみ (0)</button>
           </div>
@@ -421,6 +490,7 @@
             <select id="mobileSortSelect" class="select-input mobile-only" aria-label="並び替え">
               <option value="margin_of_safety:desc">並び順: 割安度が高い順</option>
               <option value="score:desc">並び順: 総合スコア順</option>
+              <option value="consecutive_non_cut_years:desc">並び順: 非減配年数が長い順</option>
               <option value="equity_ratio:desc">並び順: 自己資本比率順</option>
               <option value="dividend_yield:desc">並び順: 配当利回り順</option>
               <option value="op_margin:desc">並び順: 営業利益率順</option>
@@ -443,20 +513,20 @@
             <thead>
               <tr>
                 <th data-sort="short_code">コード</th>
-                <th data-sort="name">銘柄名 / 業種</th>
+                <th data-sort="name">銘柄名（タップで中国売上検索）</th>
                 <th class="num" data-sort="current_price">現在株価</th>
                 <th class="num" data-sort="intrinsic_price">理論株価 P*</th>
                 <th class="num" data-sort="margin_of_safety">割安度</th>
-                <th class="num" data-sort="upside_pct">上昇余地</th>
                 <th class="num" data-sort="dividend_yield">配当利回り</th>
-                <th data-sort="g_used" class="num">配当成長率 g</th>
+                <th class="num" data-sort="consecutive_non_cut_years">非減配 / 5年配当推移</th>
+                <th class="num" data-sort="g_used">成長率 g</th>
                 <th class="num" data-sort="op_income_oku">営業利益</th>
                 <th class="num" data-sort="op_margin">営業利益率</th>
                 <th class="num" data-sort="equity_ratio">自己資本比率</th>
                 <th class="num" data-sort="payout_ratio">配当性向</th>
                 <th class="num" data-sort="ocf_oku">営業CF</th>
                 <th class="num" data-sort="score">スコア</th>
-                <th>判定 / 備考</th>
+                <th>判定 / 注意</th>
               </tr>
             </thead>
             <tbody id="resultsTbody"></tbody>
@@ -486,7 +556,7 @@
     </button>
     <button id="btnMobileScan" class="mob-bar-btn mob-bar-primary">
       <span class="mob-icon">▶</span>
-      <span id="mobileScanLabel">スキャン開始</span>
+      <span id="mobileScanLabel">続きから取得</span>
     </button>
     <button id="btnMobileRefreshPassed" class="mob-bar-btn">
       <span class="mob-icon">↻</span>

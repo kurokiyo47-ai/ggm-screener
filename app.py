@@ -312,6 +312,52 @@ class FetchStartHandler(BaseAPIHandler):
         self.write_json(job)
 
 
+class MorningScanHandler(BaseAPIHandler):
+    """Endpoint for GitHub Actions morning warmup: scans Prime 50 -> TOPIX500 -> TSE Prime in safe batches."""
+
+    def _trigger(self) -> None:
+        body = self.parse_json_body()
+        batch_limit = int(body.get("batch_limit", self.get_argument("batch_limit", "60")) or 60)
+        concurrency = int(body.get("concurrency", self.get_argument("concurrency", "2")) or 2)
+        delay_sec = float(body.get("delay_sec", self.get_argument("delay_sec", "0.8")) or 0.8)
+        cache_ttl_days = float(body.get("cache_ttl_days", self.get_argument("cache_ttl_days", "1")) or 1.0)
+
+        if not self.storage.jpx.get_meta().get("loaded"):
+            try:
+                self.storage.jpx.sync_from_jpx()
+            except Exception:
+                pass
+
+        # Prioritize curated Prime 50 -> TOPIX500 -> full TSE Prime (deduplicated)
+        ordered: List[str] = []
+        seen = set()
+        for code in (
+            get_preset_codes("all")
+            + self.storage.jpx.get_codes_for_universe("tse_prime_large_mid")
+            + self.storage.jpx.get_codes_for_universe("tse_prime")
+        ):
+            if code not in seen:
+                seen.add(code)
+                ordered.append(code)
+
+        job = self.fetch_manager.start_job(
+            ordered,
+            force_refresh=False,
+            delay_sec=delay_sec,
+            concurrency=concurrency,
+            cache_ttl_days=cache_ttl_days,
+            batch_limit=batch_limit,
+        )
+        job["cache"] = self.storage.cache_stats()
+        self.write_json(job)
+
+    def post(self) -> None:
+        self._trigger()
+
+    def get(self) -> None:
+        self._trigger()
+
+
 class FetchStatusHandler(BaseAPIHandler):
     def get(self, job_id: str) -> None:
         status = self.fetch_manager.get_status(job_id)
@@ -374,6 +420,10 @@ class ExportCSVHandler(BaseAPIHandler):
                 "フリーCF(億円)",
                 "連続営業CF黒字(期)",
                 "営業CF/営業利益倍率",
+                "非減配年数(最大10年)",
+                "過去5年配当推移",
+                "単年急増注意",
+                "外需・中国注意",
                 "総合スコア",
                 "データ種別",
                 "不合格理由",
@@ -413,6 +463,10 @@ class ExportCSVHandler(BaseAPIHandler):
                     _num(r["fcf_oku"]),
                     r["consecutive_positive_ocf_years"],
                     _num(r["ocf_to_op_ratio"]),
+                    r["consecutive_non_cut_years"],
+                    r["div_trend_5y_str"],
+                    "単年急増注意" if r["single_year_div_spike"] else "",
+                    r["china_risk_reason"] if r["china_risk"] else "",
                     r["score"],
                     "Yahoo Finance",
                     " / ".join(r["fail_reasons"]),
@@ -457,6 +511,9 @@ def make_app(storage: Optional[StorageManager] = None, auto_sync_jpx: bool = Fal
     class _FetchStart(FetchStartHandler):
         pass
 
+    class _MorningScan(MorningScanHandler):
+        pass
+
     class _FetchStatus(FetchStatusHandler):
         pass
 
@@ -466,7 +523,18 @@ def make_app(storage: Optional[StorageManager] = None, auto_sync_jpx: bool = Fal
     class _ExportCSV(ExportCSVHandler):
         pass
 
-    for cls in (_Health, _Presets, _JPXSync, _Watchlist, _Screen, _FetchStart, _FetchStatus, _FetchStop, _ExportCSV):
+    for cls in (
+        _Health,
+        _Presets,
+        _JPXSync,
+        _Watchlist,
+        _Screen,
+        _FetchStart,
+        _MorningScan,
+        _FetchStatus,
+        _FetchStop,
+        _ExportCSV,
+    ):
         cls.storage = storage
         cls.fetch_manager = fetch_manager
 
@@ -482,6 +550,7 @@ def make_app(storage: Optional[StorageManager] = None, auto_sync_jpx: bool = Fal
             (r"/api/watchlist", _Watchlist),
             (r"/api/screen", _Screen),
             (r"/api/fetch", _FetchStart),
+            (r"/api/morning-scan", _MorningScan),
             (r"/api/fetch/status/([a-zA-Z0-9]+)", _FetchStatus),
             (r"/api/fetch/stop/([a-zA-Z0-9]+)", _FetchStop),
             (r"/api/export/csv", _ExportCSV),

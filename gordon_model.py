@@ -1,12 +1,68 @@
-"""Gordon Growth Model (DDM), operating profit, and financial health screening engine."""
+"""Gordon Growth Model (DDM), operating profit, financial health, dividend stability, and China-risk screening engine."""
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from presets import FINANCIAL_SECTORS_EN, FINANCIAL_SECTORS_JP, PRESET_BY_CODE
+
+# Foreign-demand / China-sensitive TSE 33-sectors
+CHINA_RISK_SECTORS_JP = {
+    "機械",
+    "電気機器",
+    "化学",
+    "鉄鋼",
+    "非鉄金属",
+    "精密機器",
+    "輸送用機器",
+}
+
+# Representative China-exposed flagship TSE stocks (including non-manufacturing / consumer / shipping)
+CHINA_RISK_FLAGSHIP_CODES = {
+    "6954.T",  # ファナック
+    "6506.T",  # 安川電機
+    "6273.T",  # SMC
+    "6861.T",  # キーエンス
+    "8035.T",  # 東京エレクトロン
+    "6981.T",  # 村田製作所
+    "6762.T",  # TDK
+    "6367.T",  # ダイキン工業
+    "6301.T",  # 小松製作所
+    "6305.T",  # 日立建機
+    "6920.T",  # レーザーテック
+    "6146.T",  # ディスコ
+    "6857.T",  # アドバンテスト
+    "6645.T",  # オムロン
+    "7701.T",  # 島津製作所
+    "7203.T",  # トヨタ自動車
+    "7267.T",  # 本田技研工業
+    "7201.T",  # 日産自動車
+    "5401.T",  # 日本製鉄
+    "4063.T",  # 信越化学工業
+    "4911.T",  # 資生堂
+    "9983.T",  # ファーストリテイリング
+    "7453.T",  # 良品計画
+    "8113.T",  # ユニ・チャーム
+    "2267.T",  # ヤクルト本社
+    "7956.T",  # ピジョン
+    "9101.T",  # 日本郵船
+    "9104.T",  # 商船三井
+    "9107.T",  # 川崎汽船
+    "4543.T",  # テルモ
+}
+
+
+def detect_china_risk(code: str, sector: str) -> Tuple[bool, Optional[str]]:
+    """Return (is_china_risk, reason) based on TSE 33-sector and flagship China-exposed stocks."""
+    if code in CHINA_RISK_FLAGSHIP_CODES:
+        if sector in CHINA_RISK_SECTORS_JP:
+            return True, f"外需・中国主力({sector})"
+        return True, "中国関連主力株"
+    if sector in CHINA_RISK_SECTORS_JP:
+        return True, f"外需業種({sector})"
+    return False, None
 
 
 @dataclass
@@ -15,7 +71,7 @@ class ScreeningParams:
 
     # Gordon Growth Model (DDM)
     discount_rate: float = 0.07  # r (e.g., 7.0%)
-    g_cap: float = 0.035  # Upper cap for historical dividend CAGR (e.g., 3.5%)
+    g_cap: float = 0.035  # Upper cap for historical dividend trend g (e.g., 3.5%)
     g_years: int = 5  # Historical lookback window in years (3, 4, or 5)
     min_spread: float = 0.005  # Minimum r - g spread (0.5%) to avoid divergence
     min_margin_of_safety: float = 0.15  # Minimum (P* - P) / P* (e.g., 15%)
@@ -37,6 +93,10 @@ class ScreeningParams:
     require_positive_ocf: bool = True  # Require latest Operating Cash Flow > 0
     min_positive_ocf_years: int = 3  # Minimum consecutive positive Operating CF years
     require_ocf_ge_op: bool = False  # Optional: require Operating CF >= Operating Income
+
+    # New Top-Bar Filters: Domestic Focus (Exclude China Risk) & 5-Year Non-Cut Dividend
+    exclude_china_risk: bool = False  # 内需中心のみ表示（中国関連注意を除外）
+    require_5y_non_cut: bool = False  # 過去5年減配なしのみ表示
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ScreeningParams":
@@ -65,7 +125,7 @@ class ScreeningParams:
         return cls(
             discount_rate=max(0.01, min(0.30, _f("discount_rate", 0.07))),
             g_cap=max(0.0, min(0.15, _f("g_cap", 0.035))),
-            g_years=max(2, min(8, _i("g_years", 5))),
+            g_years=max(2, min(10, _i("g_years", 5))),
             min_spread=max(0.0025, min(0.05, _f("min_spread", 0.005))),
             min_margin_of_safety=max(-1.0, min(0.95, _f("min_margin_of_safety", 0.15))),
             exclude_dividend_cut=_b("exclude_dividend_cut", False),
@@ -82,6 +142,8 @@ class ScreeningParams:
             require_positive_ocf=_b("require_positive_ocf", True),
             min_positive_ocf_years=max(1, min(5, _i("min_positive_ocf_years", 3))),
             require_ocf_ge_op=_b("require_ocf_ge_op", False),
+            exclude_china_risk=_b("exclude_china_risk", False),
+            require_5y_non_cut=_b("require_5y_non_cut", False),
         )
 
 
@@ -89,11 +151,7 @@ def compute_annual_dividends_from_events(
     events: List[Dict[str, Any]],
     current_year: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
-    """Aggregate dividend payment events [{date: 'YYYY-MM-DD', amount: float}] into completed annual sums.
-
-    Avoids partial-year distortion for the current calendar year by dropping the current year
-    if its payment count is below the typical annual payment frequency.
-    """
+    """Aggregate split-adjusted dividend payment events into completed annual sums."""
     if not events:
         return []
 
@@ -138,11 +196,45 @@ def compute_annual_dividends_from_events(
     return result
 
 
+def _fmt_div_val(v: float) -> str:
+    if v >= 10 and abs(v - round(v)) < 0.05:
+        return str(int(round(v)))
+    if abs(v - round(v)) < 0.01:
+        return str(int(round(v)))
+    return f"{v:.1f}"
+
+
+def _log_linear_trend_growth(points: List[Dict[str, Any]]) -> Optional[float]:
+    """Compute smoothed annual exponential growth rate via log-linear OLS over (year, amount).
+
+    Naturally dampens one-off special/commemorative dividend spikes compared to naive 2-point CAGR.
+    """
+    valid = [(float(p["year"]), float(p["amount"])) for p in points if p["amount"] > 0]
+    if len(valid) < 2:
+        return None
+    if len(valid) == 2:
+        span = valid[1][0] - valid[0][0]
+        if span <= 0:
+            return None
+        return (valid[1][1] / valid[0][1]) ** (1.0 / span) - 1.0
+
+    xs = [p[0] for p in valid]
+    ys = [math.log(p[1]) for p in valid]
+    x_mean = sum(xs) / len(xs)
+    y_mean = sum(ys) / len(ys)
+    num = sum((x - x_mean) * (y - y_mean) for x, y in zip(xs, ys))
+    den = sum((x - x_mean) ** 2 for x in xs)
+    if den <= 1e-12:
+        return None
+    slope = num / den
+    return math.exp(slope) - 1.0
+
+
 def compute_dividend_metrics(
     annual_dividends: List[Dict[str, Any]],
     lookback_years: int = 5,
 ) -> Dict[str, Any]:
-    """Compute historical dividend CAGR, YoY change, and stability metrics from completed annual dividends."""
+    """Compute smoothed dividend trend g, 10-year non-cut streak, 5-year trend string, and single-year spike flag."""
     clean = [
         {"year": int(d["year"]), "amount": float(d["amount"])}
         for d in annual_dividends
@@ -157,50 +249,71 @@ def compute_dividend_metrics(
             "cagr_start_year": None,
             "cagr_end_year": None,
             "latest_annual_div": None,
+            "prev_annual_div": None,
             "latest_div_yoy": None,
             "dividend_cut": False,
             "consecutive_non_cut_years": 0,
+            "no_cut_5y": False,
+            "div_trend_5y_str": "",
+            "single_year_div_spike": False,
+            "single_year_div_spike_pct": None,
+            "div_history_years": 0,
         }
 
     latest = clean[-1]
+    prev_div: Optional[float] = clean[-2]["amount"] if len(clean) >= 2 else None
     latest_yoy: Optional[float] = None
     dividend_cut = False
-    if len(clean) >= 2 and clean[-2]["amount"] > 0:
-        latest_yoy = (latest["amount"] - clean[-2]["amount"]) / clean[-2]["amount"]
+    if prev_div and prev_div > 0:
+        latest_yoy = (latest["amount"] - prev_div) / prev_div
         dividend_cut = latest_yoy < -0.01
 
-    non_cut = 1
-    for i in range(len(clean) - 1, 0, -1):
-        if clean[i]["amount"] >= clean[i - 1]["amount"] * 0.99:
-            non_cut += 1
-        else:
-            break
-
-    target_start_year = latest["year"] - lookback_years
-    candidates = [d for d in clean[:-1] if d["year"] >= target_start_year]
-    if candidates:
-        start = candidates[0]
-    elif len(clean) >= 2:
-        start = clean[0]
+    # Consecutive non-cut years (up to 10 years). If latest year cut, streak is 0.
+    if dividend_cut:
+        non_cut = 0
     else:
-        start = None
+        non_cut = 1
+        for i in range(len(clean) - 1, 0, -1):
+            if clean[i]["amount"] >= clean[i - 1]["amount"] * 0.99:
+                non_cut += 1
+            else:
+                break
+        non_cut = min(10, non_cut)
 
-    g_raw: Optional[float] = None
-    span = 0
-    if start is not None and start["amount"] > 0:
-        span = latest["year"] - start["year"]
-        if span >= 1:
-            g_raw = (latest["amount"] / start["amount"]) ** (1.0 / span) - 1.0
+    no_cut_5y = len(clean) >= 5 and non_cut >= 5
+
+    # Last 5 completed years formatted string e.g. "50→55→60→60→65円"
+    last_5 = clean[-5:]
+    div_trend_5y_str = "→".join(_fmt_div_val(d["amount"]) for d in last_5) + "円" if last_5 else ""
+
+    # Single-year special/commemorative dividend spike flag (>= +30% YoY in latest year)
+    single_year_div_spike = bool(latest_yoy is not None and latest_yoy >= 0.30)
+
+    # Select window up to lookback_years (e.g., last 5–6 completed annual points) for smoothed trend g
+    target_start_year = latest["year"] - lookback_years
+    window = [d for d in clean if d["year"] >= target_start_year]
+    if len(window) < 2 and len(clean) >= 2:
+        window = clean[-2:]
+
+    g_raw: Optional[float] = _log_linear_trend_growth(window)
+    start_year = window[0]["year"] if len(window) >= 2 else None
+    span = (latest["year"] - start_year) if start_year is not None else 0
 
     return {
         "g_raw": g_raw,
         "cagr_span_years": span,
-        "cagr_start_year": start["year"] if start else None,
+        "cagr_start_year": start_year,
         "cagr_end_year": latest["year"],
         "latest_annual_div": latest["amount"],
+        "prev_annual_div": prev_div,
         "latest_div_yoy": latest_yoy,
         "dividend_cut": dividend_cut,
         "consecutive_non_cut_years": non_cut,
+        "no_cut_5y": no_cut_5y,
+        "div_trend_5y_str": div_trend_5y_str,
+        "single_year_div_spike": single_year_div_spike,
+        "single_year_div_spike_pct": latest_yoy if single_year_div_spike else None,
+        "div_history_years": len(clean),
     }
 
 
@@ -406,7 +519,7 @@ def build_sensitivity_matrix(
 
 
 def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, Any]:
-    """Evaluate a single raw stock record using Gordon Growth + Operating Profit + Financial Health criteria."""
+    """Evaluate a single stock record with stabilized Gordon Growth, operating profit, financial health, and China risk."""
     code = stock["code"]
     preset_meta = PRESET_BY_CODE.get(code, {})
     name = stock.get("name") or preset_meta.get("name") or code
@@ -417,6 +530,7 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
         or sector_en in FINANCIAL_SECTORS_EN
         or bool(stock.get("is_financial_sector"))
     )
+    china_risk, china_risk_reason = detect_china_risk(code, sector)
 
     price = stock.get("current_price")
     price = float(price) if price is not None and float(price) > 0 else None
@@ -424,27 +538,48 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
     annual_divs = stock.get("annual_dividends") or []
     div_metrics = compute_dividend_metrics(annual_divs, lookback_years=params.g_years)
 
-    # Select D0 (current annual dividend per share)
+    # Select raw D0 (current annual dividend per share)
     forward_div = stock.get("dividend_rate")
     latest_hist_div = div_metrics["latest_annual_div"]
-    d0: Optional[float] = None
+    prev_hist_div = div_metrics["prev_annual_div"]
+    d0_raw: Optional[float] = None
     d0_source = "実績年間配当"
     if forward_div is not None and float(forward_div) > 0:
         f_div = float(forward_div)
         if latest_hist_div and latest_hist_div > 0:
             ratio = f_div / latest_hist_div
             if 0.25 <= ratio <= 4.0:
-                d0 = f_div
+                d0_raw = f_div
                 d0_source = "予想/直近年間配当"
             else:
-                d0 = latest_hist_div
+                d0_raw = latest_hist_div
         else:
-            d0 = f_div
+            d0_raw = f_div
             d0_source = "予想/直近年間配当"
     elif latest_hist_div and latest_hist_div > 0:
-        d0 = latest_hist_div
+        d0_raw = latest_hist_div
 
-    # Historical dividend CAGR with upper cap
+    # Also detect single-year spike if forward D0 jumped >= +30% above latest completed year
+    single_year_div_spike = div_metrics["single_year_div_spike"]
+    spike_pct = div_metrics["single_year_div_spike_pct"]
+    spike_baseline: Optional[float] = prev_hist_div
+    if not single_year_div_spike and d0_raw and latest_hist_div and latest_hist_div > 0:
+        fwd_jump = (d0_raw - latest_hist_div) / latest_hist_div
+        if fwd_jump >= 0.30:
+            single_year_div_spike = True
+            spike_pct = fwd_jump
+            spike_baseline = latest_hist_div
+
+    # Stabilize D0 for theoretical price when a single-year >=30% special/commemorative dividend spike occurs
+    d0_for_ggm = d0_raw
+    d0_stabilized = False
+    if single_year_div_spike and d0_raw and spike_baseline and spike_baseline > 0:
+        capped_base = spike_baseline * 1.15
+        if d0_raw > capped_base:
+            d0_for_ggm = capped_base
+            d0_stabilized = True
+
+    # Historical smoothed dividend trend g with upper cap
     g_raw = div_metrics["g_raw"]
     g_used: Optional[float] = None
     g_capped = False
@@ -466,19 +601,20 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
         else:
             g_used = g_candidate
 
-    # Gordon Growth Model valuation
+    # Gordon Growth Model valuation using stabilized D0 and smoothed 5Y trend g
     intrinsic_price: Optional[float] = None
     margin_of_safety: Optional[float] = None
     upside_pct: Optional[float] = None
     dividend_yield: Optional[float] = None
     implied_g: Optional[float] = None
 
-    if price and d0:
-        dividend_yield = d0 / price
-        implied_g = (params.discount_rate * price - d0) / (price + d0)
+    if price and d0_raw:
+        dividend_yield = d0_raw / price
+    if price and d0_for_ggm:
+        implied_g = (params.discount_rate * price - d0_for_ggm) / (price + d0_for_ggm)
 
-    if d0 and d0 > 0 and g_used is not None and (params.discount_rate - g_used) >= params.min_spread:
-        intrinsic_price = d0 * (1.0 + g_used) / (params.discount_rate - g_used)
+    if d0_for_ggm and d0_for_ggm > 0 and g_used is not None and (params.discount_rate - g_used) >= params.min_spread:
+        intrinsic_price = d0_for_ggm * (1.0 + g_used) / (params.discount_rate - g_used)
         if price and intrinsic_price > 0:
             margin_of_safety = (intrinsic_price - price) / intrinsic_price
             upside_pct = (intrinsic_price - price) / price
@@ -498,7 +634,6 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
     )
     equity_ratio = eq_metrics["equity_ratio"]
 
-    # Payout ratio (prefer explicit payout_ratio, fallback to d0 / eps)
     payout_ratio: Optional[float] = None
     raw_payout = stock.get("payout_ratio")
     eps = stock.get("eps")
@@ -509,8 +644,8 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
                 payout_ratio = pr
         except (TypeError, ValueError):
             pass
-    if payout_ratio is None and d0 and eps and float(eps) > 0:
-        payout_ratio = d0 / float(eps)
+    if payout_ratio is None and d0_raw and eps and float(eps) > 0:
+        payout_ratio = d0_raw / float(eps)
 
     cf_history = stock.get("cashflow_history") or []
     cf_metrics = compute_cashflow_metrics(
@@ -526,11 +661,13 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
 
     if not params.include_financials and is_financial:
         other_fails.append("金融セクター除外設定")
+    if params.exclude_china_risk and china_risk:
+        other_fails.append(f"中国関連除外({china_risk_reason})")
 
-    # 1) Valuation (GGM)
+    # 1) Valuation (GGM) & Dividend stability
     if price is None:
         valuation_fails.append("株価データなし")
-    if d0 is None or d0 <= 0:
+    if d0_raw is None or d0_raw <= 0:
         valuation_fails.append("無配または配当データなし")
     if g_used is None:
         valuation_fails.append("過去配当実績不足でg算出不可")
@@ -543,6 +680,9 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
 
     if params.exclude_dividend_cut and div_metrics["dividend_cut"]:
         valuation_fails.append("直近減配あり")
+
+    if params.require_5y_non_cut and not div_metrics["no_cut_5y"]:
+        valuation_fails.append(f"過去5年減配なし未達(連続{div_metrics['consecutive_non_cut_years']}年)")
 
     # 2) Operating Profit Quality
     op_margin = op_metrics["latest_op_margin"]
@@ -569,7 +709,7 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
         if op_yoy is None or op_yoy <= 0:
             op_fails.append("直近営業増益でない")
 
-    # 3) Financial Health & Cash Flow (Equity Ratio MUST, Payout Ratio, Operating CF)
+    # 3) Financial Health & Cash Flow
     equity_exempted = params.exempt_financials_equity and is_financial
     if params.min_equity_ratio > 0 and not equity_exempted:
         if equity_ratio is None:
@@ -610,7 +750,6 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
     fail_reasons = other_fails + health_fails + valuation_fails + op_fails
 
     # Composite attractiveness score (0 - 100)
-    # Valuation 35 pts + Operating Profit 25 pts + Equity Ratio 18 pts + OCF 12 pts + Dividend Health 10 pts
     score = 0.0
     if margin_of_safety is not None:
         score += max(0.0, min(35.0, (margin_of_safety / 0.40) * 35.0))
@@ -618,21 +757,22 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
         score += max(0.0, min(17.0, (op_margin / 0.25) * 17.0))
     score += min(8.0, consec_years * 2.0)
     if equity_ratio is not None:
-        # 40% -> 12 pts, 60%+ -> 18 pts
         score += max(0.0, min(18.0, (equity_ratio / 0.60) * 18.0))
     if latest_ocf_oku is not None and latest_ocf_oku > 0:
         score += min(9.0, consec_ocf * 2.25)
         if cf_metrics["ocf_to_op_ratio"] is not None and cf_metrics["ocf_to_op_ratio"] >= 1.0:
             score += 3.0
-    if d0 and d0 > 0:
-        score += min(6.0, div_metrics["consecutive_non_cut_years"] * 1.2)
+    if d0_raw and d0_raw > 0:
+        score += min(6.0, div_metrics["consecutive_non_cut_years"] * 0.75)
         if payout_ratio is not None and 0 < payout_ratio <= 0.60:
             score += 4.0
         if div_metrics["dividend_cut"]:
             score = max(0.0, score - 6.0)
+        if single_year_div_spike:
+            score = max(0.0, score - 3.0)
 
     sensitivity = build_sensitivity_matrix(
-        d0=d0,
+        d0=d0_for_ggm,
         base_r=params.discount_rate,
         base_g=g_used,
         current_price=price,
@@ -645,7 +785,9 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
         "name": name,
         "sector": sector,
         "is_financial": is_financial,
-        "data_source": stock.get("data_source", "sample"),
+        "china_risk": china_risk,
+        "china_risk_reason": china_risk_reason,
+        "data_source": stock.get("data_source", "yahoo_finance"),
         "fetched_at": stock.get("fetched_at"),
         "current_price": round(price, 1) if price is not None else None,
         "market_cap_oku": round(float(stock["market_cap"]) / 1e8, 0)
@@ -655,8 +797,10 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
         "pbr": round(float(stock["pbr"]), 2) if stock.get("pbr") else None,
         "roe": round(float(stock["roe"]), 4) if stock.get("roe") is not None else None,
         "eps": round(float(eps), 2) if eps is not None else None,
-        # Gordon Growth outputs
-        "d0": round(d0, 2) if d0 is not None else None,
+        # Gordon Growth & Dividend stability outputs
+        "d0": round(d0_raw, 2) if d0_raw is not None else None,
+        "d0_effective": round(d0_for_ggm, 2) if d0_for_ggm is not None else None,
+        "d0_stabilized": d0_stabilized,
         "d0_source": d0_source,
         "dividend_yield": round(dividend_yield, 4) if dividend_yield is not None else None,
         "g_raw": round(g_raw, 4) if g_raw is not None else None,
@@ -671,6 +815,11 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
         else None,
         "dividend_cut": div_metrics["dividend_cut"],
         "consecutive_non_cut_years": div_metrics["consecutive_non_cut_years"],
+        "no_cut_5y": div_metrics["no_cut_5y"],
+        "div_trend_5y_str": div_metrics["div_trend_5y_str"],
+        "div_history_years": div_metrics["div_history_years"],
+        "single_year_div_spike": single_year_div_spike,
+        "single_year_div_spike_pct": round(spike_pct, 4) if spike_pct is not None else None,
         "intrinsic_price": round(intrinsic_price, 1) if intrinsic_price is not None else None,
         "margin_of_safety": round(margin_of_safety, 4) if margin_of_safety is not None else None,
         "upside_pct": round(upside_pct, 4) if upside_pct is not None else None,
@@ -763,6 +912,8 @@ def screen_stocks(
         "avg_g_used": _avg(target_for_avg, "g_used"),
         "live_count": sum(1 for x in evaluated if x["data_source"] == "yahoo_finance"),
         "sample_count": sum(1 for x in evaluated if x["data_source"] != "yahoo_finance"),
+        "china_risk_count": sum(1 for x in evaluated if x["china_risk"]),
+        "no_cut_5y_count": sum(1 for x in evaluated if x["no_cut_5y"]),
     }
 
     return {

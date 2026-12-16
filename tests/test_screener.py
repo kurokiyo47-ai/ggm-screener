@@ -95,10 +95,59 @@ class TestGordonModelLogic(unittest.TestCase):
         self.assertAlmostEqual(res["implied_g"], 40.0 / 2100.0, places=4)
         self.assertAlmostEqual(res["equity_ratio"], 1250.0 / 2100.0, places=4)
         self.assertAlmostEqual(res["ocf_to_op_ratio"], 220.0 / 200.0, places=2)
+        self.assertEqual(res["consecutive_non_cut_years"], 5)
+        self.assertTrue(res["no_cut_5y"])
+        self.assertEqual(res["div_trend_5y_str"], "50→60→75→85→100円")
+        self.assertFalse(res["single_year_div_spike"])
+        self.assertTrue(res["china_risk"])  # 機械 sector
         self.assertTrue(res["passes_valuation"])
         self.assertTrue(res["passes_op"])
         self.assertTrue(res["passes_health"])
         self.assertTrue(res["passes_all"])
+
+    def test_single_year_dividend_spike_stabilizes_intrinsic_price(self) -> None:
+        # Commemorative dividend jumps from 60 -> 120 (+100%) in the final year
+        stock = _healthy_stock(
+            sector="情報・通信業",
+            dividend_rate=120.0,
+            annual_dividends=[
+                {"year": 2020, "amount": 50.0},
+                {"year": 2021, "amount": 55.0},
+                {"year": 2022, "amount": 58.0},
+                {"year": 2023, "amount": 60.0},
+                {"year": 2024, "amount": 120.0},
+            ],
+        )
+        res = evaluate_stock(stock, ScreeningParams())
+        self.assertTrue(res["single_year_div_spike"])
+        self.assertTrue(res["d0_stabilized"])
+        # D0 for GGM should be stabilized at 60 * 1.15 = 69.0 instead of raw 120.0
+        self.assertAlmostEqual(res["d0_effective"], 69.0, places=1)
+        naive_price = 120.0 * 1.035 / (0.07 - 0.035)
+        self.assertLess(res["intrinsic_price"], naive_price * 0.65)
+        self.assertFalse(res["china_risk"])
+
+    def test_china_risk_and_5y_non_cut_filters(self) -> None:
+        export_stock = _healthy_stock(code="6301.T", sector="機械")
+        res_ex = evaluate_stock(export_stock, ScreeningParams(exclude_china_risk=True))
+        self.assertFalse(res_ex["passes_all"])
+        self.assertTrue(any("中国関連除外" in r for r in res_ex["fail_reasons"]))
+
+        cut_stock = _healthy_stock(
+            sector="情報・通信業",
+            dividend_rate=55.0,
+            annual_dividends=[
+                {"year": 2020, "amount": 50.0},
+                {"year": 2021, "amount": 60.0},
+                {"year": 2022, "amount": 50.0},  # cut 3 years ago
+                {"year": 2023, "amount": 52.0},
+                {"year": 2024, "amount": 55.0},
+            ],
+        )
+        res_cut = evaluate_stock(cut_stock, ScreeningParams(require_5y_non_cut=True))
+        self.assertFalse(res_cut["no_cut_5y"])
+        self.assertEqual(res_cut["consecutive_non_cut_years"], 3)
+        self.assertFalse(res_cut["passes_all"])
 
     def test_equity_ratio_must_filter(self) -> None:
         low_eq = _healthy_stock(
@@ -189,6 +238,14 @@ class TestWebAPI(AsyncHTTPTestCase):
         html = resp.body.decode("utf-8")
         self.assertIn("viewport-fit=cover", html)
         self.assertIn("apple-touch-icon", html)
+        self.assertIn("apple-touch-startup-image", html)
+        self.assertIn('apple-mobile-web-app-status-bar-style" content="default"', html)
+        self.assertIn("splashOverlay", html)
+        self.assertIn("GGM SCREENER", html)
+        self.assertIn("割安 × 高収益株を瞬時に発掘", html)
+        self.assertIn("btnSoundToggle", html)
+        self.assertIn("excludeChinaRisk", html)
+        self.assertIn("require5yNonCut", html)
         self.assertIn("鉄壁高配当", html)
         self.assertIn("キャッシュ創出力重視", html)
         self.assertIn("mobileCardList", html)
@@ -202,6 +259,7 @@ class TestWebAPI(AsyncHTTPTestCase):
         self.assertEqual(manifest.code, 200)
         m_data = json.loads(manifest.body.decode("utf-8"))
         self.assertEqual(m_data["display"], "standalone")
+        self.assertEqual(m_data["background_color"], "#ffffff")
         self.assertTrue(any(i["sizes"] == "512x512" for i in m_data["icons"]))
 
         sw = self.fetch("/sw.js")
@@ -211,6 +269,10 @@ class TestWebAPI(AsyncHTTPTestCase):
         apple_icon = self.fetch("/apple-touch-icon.png")
         self.assertEqual(apple_icon.code, 200)
         self.assertTrue(apple_icon.body.startswith(b"\x89PNG"))
+
+        splash_img = self.fetch("/static/icons/splash-1170x2532.png")
+        self.assertEqual(splash_img.code, 200)
+        self.assertTrue(splash_img.body.startswith(b"\x89PNG"))
 
         icon512 = self.fetch("/static/icons/icon-512.png")
         self.assertEqual(icon512.code, 200)
@@ -248,6 +310,9 @@ class TestWebAPI(AsyncHTTPTestCase):
         self.assertIn("自己資本比率(%)", text)
         self.assertIn("配当性向(%)", text)
         self.assertIn("営業CF(億円)", text)
+        self.assertIn("非減配年数(最大10年)", text)
+        self.assertIn("過去5年配当推移", text)
+        self.assertIn("外需・中国注意", text)
 
 
 class TestJPXAndSQLiteCache(unittest.TestCase):

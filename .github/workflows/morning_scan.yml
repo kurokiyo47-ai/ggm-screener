@@ -1,0 +1,50 @@
+name: Morning Auto-Scan & Render Warmup (JST 08:00-09:00)
+
+on:
+  schedule:
+    # Mon-Fri 08:00, 08:10, 08:20, 08:30, 08:40, 08:50 JST (= Sun-Thu 23:00-23:50 UTC)
+    - cron: "0,10,20,30,40,50 23 * * 0-4"
+    # Mon-Fri 09:00 JST (= Mon-Fri 00:00 UTC)
+    - cron: "0 0 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      batch_limit:
+        description: "1回のスキャン上限銘柄数"
+        required: false
+        default: "60"
+
+permissions:
+  contents: read
+
+jobs:
+  warmup-and-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      APP_URL: ${{ vars.RENDER_APP_URL || 'https://gordon-growth-screener-jp.onrender.com' }}
+      BATCH_LIMIT: ${{ github.event.inputs.batch_limit || '60' }}
+    steps:
+      - name: Wake up Render service & check healthz
+        run: |
+          echo "Target URL: $APP_URL"
+          for i in $(seq 1 12); do
+            HTTP_CODE=$(curl -sS -o /tmp/healthz.json -w "%{http_code}" --max-time 20 "$APP_URL/healthz" || echo "000")
+            echo "Attempt $i -> HTTP $HTTP_CODE"
+            if [ "$HTTP_CODE" = "200" ]; then
+              cat /tmp/healthz.json
+              echo ""
+              exit 0
+            fi
+            sleep 8
+          done
+          echo "Service did not respond with 200 within timeout"
+          exit 1
+
+      - name: Trigger staged morning scan (Prime 50 -> TOPIX500 -> TSE Prime)
+        run: |
+          curl -sS -f --max-time 30 \
+            -X POST "$APP_URL/api/morning-scan" \
+            -H "Content-Type: application/json" \
+            -d "{\"batch_limit\": ${BATCH_LIMIT}, \"concurrency\": 2, \"delay_sec\": 0.8, \"cache_ttl_days\": 1}" \
+            | tee /tmp/scan_resp.json
+          echo ""

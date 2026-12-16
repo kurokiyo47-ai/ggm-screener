@@ -1,5 +1,5 @@
 /* Lightweight PWA Service Worker for Gordon Growth Screener JP */
-const CACHE_NAME = "ggm-screener-v3";
+const CACHE_NAME = "ggm-screener-v4";
 const STATIC_ASSETS = [
   "/",
   "/manifest.json",
@@ -8,6 +8,7 @@ const STATIC_ASSETS = [
   "/static/icons/icon-180.png",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
+  "/static/icons/splash-1170x2532.png",
 ];
 
 self.addEventListener("install", (event) => {
