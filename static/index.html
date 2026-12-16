@@ -83,8 +83,9 @@
       <button id="btnSoundToggle" class="btn-icon-circle" title="効果音 ON/OFF（ON時にチャリン♪試し鳴らし）" aria-label="効果音 ON/OFF">
         <span id="soundIcon">🔊</span>
       </button>
-      <button id="btnFetchLive" class="btn btn-primary desktop-only" title="未取得銘柄を待機時間付きで順次Yahoo Financeから取得・キャッシュ">
-        <span class="btn-icon">▶</span> スキャン開始 / 続きから
+      <button id="btnFetchLive" class="btn btn-primary desktop-only" title="クリックで自動スキャンの一時停止・再開を切り替え">
+        <span id="desktopScanDot" class="scan-dot hidden"></span>
+        <span id="desktopScanLabel">▶ 自動スキャン開始</span>
       </button>
       <button id="btnRefreshPassed" class="btn btn-outline desktop-only" title="現在合格している銘柄のみ最新の株価・指標を再取得">
         ↻ 合格更新
@@ -555,18 +556,65 @@
       <span>条件・市場</span>
     </button>
     <button id="btnMobileScan" class="mob-bar-btn mob-bar-primary">
-      <span class="mob-icon">▶</span>
-      <span id="mobileScanLabel">続きから取得</span>
+      <span class="mob-icon" id="mobileScanIcon">▶</span>
+      <span id="mobileScanLabel">再開</span>
+      <span class="mob-sub-hint" id="mobileScanSub">タップで開始</span>
     </button>
-    <button id="btnMobileRefreshPassed" class="mob-bar-btn">
-      <span class="mob-icon">↻</span>
-      <span>合格更新</span>
+    <button id="btnMobileChat" class="mob-bar-btn mob-bar-chat">
+      <span class="mob-icon">💬</span>
+      <span>AI相談</span>
     </button>
     <button id="btnMobileCsv" class="mob-bar-btn">
       <span class="mob-icon">↓</span>
       <span>CSV</span>
     </button>
   </nav>
+
+  <!-- Desktop Floating AI Chat Launch Button -->
+  <button id="fabChat" class="fab-chat desktop-only" aria-label="AI投資相談チャットを開く">
+    <span class="fab-chat-icon">💬</span>
+    <span>AI投資相談</span>
+  </button>
+
+  <!-- LINE-Style AI Consultation Chat Modal / Bottom Sheet -->
+  <div id="chatBackdrop" class="drawer-backdrop hidden"></div>
+  <section id="chatModal" class="chat-modal hidden" role="dialog" aria-label="AI投資相談チャット" aria-hidden="true">
+    <div class="chat-header">
+      <div class="chat-header-left">
+        <div class="chat-avatar">GGM</div>
+        <div>
+          <h2 class="chat-title">AI投資相談チャット</h2>
+          <div id="chatEngineBadge" class="chat-engine-sub">ローカル分析エンジン（APIキー不要）</div>
+        </div>
+      </div>
+      <div class="chat-header-actions">
+        <button id="btnClearChat" class="chat-hdr-btn" title="履歴をクリア" aria-label="履歴をクリア">🗑</button>
+        <button id="btnCloseChat" class="chat-hdr-btn" title="閉じる" aria-label="閉じる">✕</button>
+      </div>
+    </div>
+
+    <div id="chatMessages" class="chat-messages"></div>
+
+    <div class="chat-quick-chips" aria-label="ワンタップ質問">
+      <button class="chat-chip" data-q="おすすめ3銘柄は？">おすすめ3銘柄は？</button>
+      <button class="chat-chip" data-q="高配当で安全な株は？">高配当で安全な株は？</button>
+      <button class="chat-chip" data-q="割安度トップ5">割安度トップ5</button>
+      <button class="chat-chip" data-q="内需株だけ教えて">内需株だけ教えて</button>
+      <button class="chat-chip" data-q="過去5年減配なしは？">過去5年減配なしは？</button>
+      <button class="chat-chip" data-q="キャッシュ創出力トップ3">キャッシュ創出力トップ3</button>
+    </div>
+
+    <form id="chatForm" class="chat-input-bar">
+      <input
+        type="text"
+        id="chatInput"
+        class="chat-input"
+        placeholder="銘柄名・4桁コードや相談内容を入力..."
+        autocomplete="off"
+      />
+      <button type="submit" id="btnSendChat" class="btn btn-primary chat-send-btn">送信</button>
+    </form>
+  </section>
 
   <!-- Stock Detail Drawer (Desktop Right Panel / Mobile Bottom Sheet) -->
   <div id="drawerBackdrop" class="drawer-backdrop hidden"></div>

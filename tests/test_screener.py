@@ -249,6 +249,11 @@ class TestWebAPI(AsyncHTTPTestCase):
         self.assertIn("キャッシュ創出力重視", html)
         self.assertIn("mobileCardList", html)
         self.assertIn("skeletonList", html)
+        self.assertIn("chatModal", html)
+        self.assertIn("おすすめ3銘柄は？", html)
+        self.assertIn("高配当で安全な株は？", html)
+        self.assertIn("割安度トップ5", html)
+        self.assertIn("desktopScanLabel", html)
 
         health = self.fetch("/healthz")
         self.assertEqual(health.code, 200)
@@ -312,6 +317,41 @@ class TestWebAPI(AsyncHTTPTestCase):
         self.assertIn("非減配年数(最大10年)", text)
         self.assertIn("過去5年配当推移", text)
         self.assertIn("外需・中国注意", text)
+
+    def test_chat_advisor_local_responses(self) -> None:
+        # 1) Top recommendations
+        r1 = self.fetch(
+            "/api/chat",
+            method="POST",
+            body=json.dumps({"message": "おすすめ3銘柄は？", "group_id": "core_dividend"}),
+        )
+        self.assertEqual(r1.code, 200)
+        d1 = json.loads(r1.body.decode("utf-8"))
+        self.assertEqual(d1["engine"], "local")
+        self.assertIn("7203", d1["reply"])
+        self.assertIn("7203", d1["matched_codes"])
+
+        # 2) Specific stock diagnosis by code
+        r2 = self.fetch(
+            "/api/chat",
+            method="POST",
+            body=json.dumps({"message": "7203の診断をして", "group_id": "core_dividend"}),
+        )
+        self.assertEqual(r2.code, 200)
+        d2 = json.loads(r2.body.decode("utf-8"))
+        self.assertIn("診断", d2["reply"])
+        self.assertIn("理論株価", d2["reply"])
+        self.assertIn("自己資本比率", d2["reply"])
+
+        # 3) High dividend safe query
+        r3 = self.fetch(
+            "/api/chat",
+            method="POST",
+            body=json.dumps({"message": "高配当で安全な株は？", "group_id": "core_dividend"}),
+        )
+        self.assertEqual(r3.code, 200)
+        d3 = json.loads(r3.body.decode("utf-8"))
+        self.assertIn("高配当", d3["reply"])
 
 
 class TestJPXAndSQLiteCache(unittest.TestCase):

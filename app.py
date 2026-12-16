@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 import tornado.ioloop
 import tornado.web
 
+from advisor import GEMINI_MODEL, generate_chat_reply
 from fetcher import DEFAULT_CACHE_TTL_DAYS, JPX_UNIVERSE_IDS, FetchJobManager, StorageManager
 from gordon_model import ScreeningParams, screen_stocks
 from presets import PRESET_BY_CODE, PRESET_GROUPS, PRESET_STOCKS, get_preset_codes, normalize_jp_ticker
@@ -175,6 +176,10 @@ class PresetsHandler(BaseAPIHandler):
                 "watchlist": self.storage.get_watchlist(),
                 "cache": self.storage.cache_stats(),
                 "active_job": self.fetch_manager.get_active_job(),
+                "ai_engine": {
+                    "gemini_enabled": bool((os.environ.get("GEMINI_API_KEY") or "").strip()),
+                    "model": GEMINI_MODEL if (os.environ.get("GEMINI_API_KEY") or "").strip() else "ローカル分析エンジン",
+                },
             }
         )
 
@@ -377,6 +382,37 @@ class FetchStopHandler(BaseAPIHandler):
         self.write_json(status)
 
 
+class ChatAdvisorHandler(BaseAPIHandler):
+    """Investment consultation chat endpoint (local SQLite analyzer + optional Gemini 2.5 Flash)."""
+
+    def post(self) -> None:
+        body = self.parse_json_body()
+        message = str(body.get("message") or "").strip()
+        if not message:
+            self.write_json({"error": "質問を入力してください"}, status=400)
+            return
+
+        history = body.get("history") if isinstance(body.get("history"), list) else []
+        group_id = str(body.get("group_id", "all"))
+        include_watchlist = bool(body.get("include_watchlist", True))
+        sector_filter = str(body.get("sector_filter", "ALL"))
+        params = ScreeningParams.from_dict(body.get("params") or {})
+
+        codes = _resolve_universe_codes(self.storage, group_id, include_watchlist, sector_filter)
+        raw_stocks, coverage = self.storage.get_stocks_for_screening(codes)
+        screened = screen_stocks(raw_stocks, params)
+
+        out = generate_chat_reply(
+            message=message,
+            history=history,
+            results=screened["results"],
+            summary=screened["summary"],
+            coverage=coverage,
+            params=screened["params"],
+        )
+        self.write_json(out)
+
+
 class ExportCSVHandler(BaseAPIHandler):
     def post(self) -> None:
         body = self.parse_json_body()
@@ -520,6 +556,9 @@ def make_app(storage: Optional[StorageManager] = None, auto_sync_jpx: bool = Fal
     class _FetchStop(FetchStopHandler):
         pass
 
+    class _ChatAdvisor(ChatAdvisorHandler):
+        pass
+
     class _ExportCSV(ExportCSVHandler):
         pass
 
@@ -533,6 +572,7 @@ def make_app(storage: Optional[StorageManager] = None, auto_sync_jpx: bool = Fal
         _MorningScan,
         _FetchStatus,
         _FetchStop,
+        _ChatAdvisor,
         _ExportCSV,
     ):
         cls.storage = storage
@@ -553,6 +593,7 @@ def make_app(storage: Optional[StorageManager] = None, auto_sync_jpx: bool = Fal
             (r"/api/morning-scan", _MorningScan),
             (r"/api/fetch/status/([a-zA-Z0-9]+)", _FetchStatus),
             (r"/api/fetch/stop/([a-zA-Z0-9]+)", _FetchStop),
+            (r"/api/chat", _ChatAdvisor),
             (r"/api/export/csv", _ExportCSV),
             (r"/static/(.*)", tornado.web.StaticFileHandler, {"path": str(STATIC_DIR)}),
         ],

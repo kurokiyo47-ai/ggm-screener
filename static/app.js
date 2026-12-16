@@ -23,7 +23,11 @@ const state = {
   isLoading: true,
   fetchJobId: null,
   fetchPollTimer: null,
-  autoScanTriggered: false,
+  autoScanEnabled: true,
+  autoScanNextTimer: null,
+  aiEngine: { gemini_enabled: false, model: "ローカル分析エンジン" },
+  chatHistory: [],
+  chatSending: false,
   soundEnabled: localStorage.getItem("ggm_sound_enabled") !== "false",
   launchSoundPlayed: false,
 };
@@ -464,6 +468,8 @@ async function init() {
     state.jpx = data.jpx || {};
     state.watchlist = data.watchlist || [];
     state.cache = data.cache || {};
+    state.aiEngine = data.ai_engine || { gemini_enabled: false, model: "ローカル分析エンジン" };
+    updateChatEngineBadge();
 
     if (state.jpx.loaded && (state.cache.cached_live_count || 0) > 60) {
       state.groupId = "tse_prime";
@@ -475,20 +481,15 @@ async function init() {
     renderWatchlistChips();
     updateSliderLabels();
     bindEvents();
+    initWelcomeChatMessage();
     await runScreen();
 
-    // 3) Re-attach to active job OR auto-start background scan if cache is empty or stale (> 24h)
+    // 3) Re-attach active scan OR immediately launch continuous background auto-scan if unfetched stocks remain
     if (data.active_job && !data.active_job.done) {
+      state.autoScanEnabled = true;
       attachFetchPoller(data.active_job);
     } else {
-      const cachedInUniv = state.coverage?.cached_live_in_universe || 0;
-      const latestTs = state.cache?.latest_ts ? Number(state.cache.latest_ts) : 0;
-      const cacheAgeHours = latestTs > 0 ? (Date.now() / 1000 - latestTs) / 3600 : 9999;
-      if ((cachedInUniv === 0 || cacheAgeHours >= 24) && !state.autoScanTriggered) {
-        state.autoScanTriggered = true;
-        // Start silently behind the splash screen so data flows in immediately!
-        startLiveFetch(null, false, true);
-      }
+      maybeStartContinuousAutoScan(true);
     }
   } catch (err) {
     setSkeletonLoading(false);
@@ -500,16 +501,22 @@ function bindEvents() {
   el("btnSoundToggle").addEventListener("click", toggleSoundAndPreview);
   el("btnSyncJpx").addEventListener("click", syncJpxList);
 
-  el("presetSelect").addEventListener("change", (e) => {
+  el("presetSelect").addEventListener("change", async (e) => {
     state.groupId = e.target.value;
     state.visibleLimit = 120;
-    runScreen();
+    await runScreen();
+    if (state.autoScanEnabled && !state.fetchJobId && !state.autoScanNextTimer) {
+      maybeStartContinuousAutoScan(true);
+    }
   });
 
-  el("sectorSelect").addEventListener("change", (e) => {
+  el("sectorSelect").addEventListener("change", async (e) => {
     state.sectorFilter = e.target.value;
     state.visibleLimit = 120;
-    runScreen();
+    await runScreen();
+    if (state.autoScanEnabled && !state.fetchJobId && !state.autoScanNextTimer) {
+      maybeStartContinuousAutoScan(true);
+    }
   });
 
   el("includeWatchlist").addEventListener("change", (e) => {
@@ -565,22 +572,35 @@ function bindEvents() {
     if (e.key === "Enter") addWatchlist();
   });
 
-  // Scan / Export triggers (Desktop & Mobile)
-  el("btnFetchLive").addEventListener("click", () => startLiveFetch());
-  el("btnBannerFetch").addEventListener("click", () => startLiveFetch());
-  el("btnEmptyScan").addEventListener("click", () => startLiveFetch());
-  el("btnMobileScan").addEventListener("click", () => {
-    if (state.fetchJobId && !el("btnStopFetch").disabled) {
-      stopLiveFetch();
-    } else {
-      startLiveFetch();
-    }
-  });
+  // Scan toggle / Export triggers (Desktop & Mobile)
+  el("btnFetchLive").addEventListener("click", handleScanToggleClick);
+  el("btnMobileScan").addEventListener("click", handleScanToggleClick);
+  el("btnBannerFetch").addEventListener("click", resumeAutoScan);
+  el("btnEmptyScan").addEventListener("click", resumeAutoScan);
   el("btnRefreshPassed").addEventListener("click", refreshPassedStocks);
-  el("btnMobileRefreshPassed").addEventListener("click", refreshPassedStocks);
-  el("btnStopFetch").addEventListener("click", stopLiveFetch);
+  el("btnStopFetch").addEventListener("click", pauseAutoScan);
   el("btnExportCsv").addEventListener("click", exportCsv);
   el("btnMobileCsv").addEventListener("click", exportCsv);
+
+  // LINE-style AI Investment Consultation Chat
+  el("fabChat").addEventListener("click", openChatModal);
+  el("btnMobileChat").addEventListener("click", openChatModal);
+  el("btnCloseChat").addEventListener("click", closeChatModal);
+  el("chatBackdrop").addEventListener("click", closeChatModal);
+  el("btnClearChat").addEventListener("click", clearChatHistory);
+  el("chatForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const q = el("chatInput").value.trim();
+    if (!q) return;
+    el("chatInput").value = "";
+    sendChatMessage(q);
+  });
+  document.querySelectorAll(".chat-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const q = chip.dataset.q;
+      if (q) sendChatMessage(q);
+    });
+  });
 
   // Mobile Filter Sheet open/close
   el("btnOpenFilterSheet").addEventListener("click", openFilterSheet);
@@ -642,6 +662,7 @@ function bindEvents() {
     if (e.key === "Escape") {
       closeDrawer();
       closeFilterSheet();
+      closeChatModal();
     }
   });
 }
@@ -774,28 +795,141 @@ function renderHeaderStatus() {
   const total = cov.universe_total || 0;
   const cached = cov.cached_live_in_universe || 0;
   const unfetched = cov.unfetched_in_universe || 0;
+  const isScanning = Boolean(state.fetchJobId || state.autoScanNextTimer);
+
+  updateScanToggleButtons();
 
   if (cached === 0) {
-    pill.className = "status-pill status-sample";
-    pill.textContent = state.fetchJobId ? `自動スキャン中...` : `未スキャン (${total.toLocaleString()}社)`;
-    el("noticeTitle").textContent = state.fetchJobId
-      ? `初回実データスキャンを裏側で自動実行中です...`
-      : `選択中の対象（${total.toLocaleString()}銘柄）はまだ実データ未取得です。`;
-    el("noticeSub").textContent = "取得が完了した銘柄から順番にリアルタイム表示されます。";
-    el("btnBannerFetch").textContent = "▶ スキャン開始";
+    pill.className = isScanning ? "status-pill status-live" : "status-pill status-sample";
+    pill.textContent = isScanning ? `取得済 0 / ${total.toLocaleString()}` : `未スキャン (${total.toLocaleString()}社)`;
+    el("noticeTitle").textContent = isScanning
+      ? `起動時・完全自動スキャンをバックグラウンド実行中です...`
+      : `選択中の対象（${total.toLocaleString()}銘柄）は一時停止中です。`;
+    el("noticeSub").textContent = isScanning
+      ? "取得完了した銘柄から自動でリアルタイム表示されます（完了まで連続自動取得）。"
+      : "「再開」を押すと未取得銘柄の自動スキャンを再開します。";
+    el("btnBannerFetch").textContent = "▶ 再開";
+    el("btnBannerFetch").classList.toggle("hidden", isScanning);
     banner.classList.remove("hidden");
   } else if (unfetched > 0) {
     pill.className = "status-pill status-live";
-    pill.textContent = `取得済 ${cached.toLocaleString()}/${total.toLocaleString()}`;
-    el("noticeTitle").textContent = `${cached.toLocaleString()} / ${total.toLocaleString()} 銘柄を実データ取得済（未取得残り ${unfetched.toLocaleString()}社）`;
-    el("noticeSub").textContent = "「続きから取得」を押すと未取得分から段階的にスキャンを再開します。";
-    el("btnBannerFetch").textContent = "▶ 続きから取得";
-    banner.classList.remove("hidden");
+    pill.textContent = `取得済 ${cached.toLocaleString()} / ${total.toLocaleString()}`;
+    if (isScanning) {
+      banner.classList.add("hidden");
+    } else {
+      el("noticeTitle").textContent = `${cached.toLocaleString()} / ${total.toLocaleString()} 銘柄を取得済（未取得残り ${unfetched.toLocaleString()}社）`;
+      el("noticeSub").textContent = "自動スキャンは一時停止中です。「再開」を押すと未取得分から全銘柄完了まで自動取得します。";
+      el("btnBannerFetch").textContent = "▶ 再開";
+      el("btnBannerFetch").classList.remove("hidden");
+      banner.classList.remove("hidden");
+    }
   } else {
     pill.className = "status-pill status-live";
-    pill.textContent = `LIVE ${cached.toLocaleString()}社`;
+    pill.textContent = `取得済 ${cached.toLocaleString()} / ${total.toLocaleString()}`;
     banner.classList.add("hidden");
   }
+}
+
+function updateScanToggleButtons() {
+  const cov = state.coverage || {};
+  const unfetched = cov.unfetched_in_universe || 0;
+  const isRunning = Boolean(state.fetchJobId || state.autoScanNextTimer);
+
+  const dBtn = el("btnFetchLive");
+  const dDot = el("desktopScanDot");
+  const dLbl = el("desktopScanLabel");
+
+  const mBtn = el("btnMobileScan");
+  const mIcon = el("mobileScanIcon");
+  const mLbl = el("mobileScanLabel");
+  const mSub = el("mobileScanSub");
+
+  if (isRunning) {
+    dBtn.disabled = false;
+    dBtn.classList.add("btn-scanning");
+    dDot.classList.remove("hidden");
+    dLbl.textContent = state.autoScanNextTimer && !state.fetchJobId
+      ? "自動スキャン中（次バッチ待機・タップで停止）"
+      : "自動スキャン中（タップで停止）";
+
+    mBtn.classList.add("btn-scanning");
+    mIcon.innerHTML = `<span class="scan-dot"></span>`;
+    mLbl.textContent = "自動スキャン中";
+    mSub.textContent = "タップで停止";
+  } else if (unfetched > 0) {
+    dBtn.disabled = false;
+    dBtn.classList.remove("btn-scanning");
+    dDot.classList.add("hidden");
+    dLbl.textContent = "▶ 再開（続きから自動取得）";
+
+    mBtn.classList.remove("btn-scanning");
+    mIcon.textContent = "▶";
+    mLbl.textContent = "再開";
+    mSub.textContent = `残${unfetched}社`;
+  } else {
+    dBtn.disabled = false;
+    dBtn.classList.remove("btn-scanning");
+    dDot.classList.add("hidden");
+    dLbl.textContent = "✓ 全取得済（再スキャン）";
+
+    mBtn.classList.remove("btn-scanning");
+    mIcon.textContent = "✓";
+    mLbl.textContent = "全取得済";
+    mSub.textContent = "タップで再更新";
+  }
+}
+
+function handleScanToggleClick() {
+  if (state.fetchJobId || state.autoScanNextTimer) {
+    pauseAutoScan();
+  } else {
+    const unfetched = state.coverage?.unfetched_in_universe || 0;
+    if (unfetched === 0 && (state.coverage?.universe_total || 0) > 0) {
+      state.autoScanEnabled = true;
+      startLiveFetch(null, true, false);
+    } else {
+      resumeAutoScan();
+    }
+  }
+}
+
+function maybeStartContinuousAutoScan(isAutoLaunch = true) {
+  if (!state.autoScanEnabled) {
+    updateScanToggleButtons();
+    return;
+  }
+  const unfetched = state.coverage?.unfetched_in_universe || 0;
+  const total = state.coverage?.universe_total || 0;
+  const latestTs = state.cache?.latest_ts ? Number(state.cache.latest_ts) : 0;
+  const ttlDays = parseFloat(el("cacheTtlSelect").value) || 7;
+  const cacheAgeDays = latestTs > 0 ? (Date.now() / 1000 - latestTs) / 86400 : 9999;
+
+  if (total > 0 && (unfetched > 0 || cacheAgeDays >= ttlDays)) {
+    startLiveFetch(null, false, isAutoLaunch);
+  } else {
+    updateScanToggleButtons();
+  }
+}
+
+function resumeAutoScan() {
+  state.autoScanEnabled = true;
+  clearTimeout(state.autoScanNextTimer);
+  state.autoScanNextTimer = null;
+  updateScanToggleButtons();
+  startLiveFetch(null, false, false);
+}
+
+async function pauseAutoScan() {
+  state.autoScanEnabled = false;
+  clearTimeout(state.autoScanNextTimer);
+  state.autoScanNextTimer = null;
+  if (state.fetchJobId) {
+    el("btnStopFetch").disabled = true;
+    await fetch(`/api/fetch/stop/${state.fetchJobId}`, { method: "POST" });
+  }
+  updateScanToggleButtons();
+  renderHeaderStatus();
+  showToast("自動スキャンを一時停止しました（取得済みはすべて保存済。「再開」で続きから取得できます）");
 }
 
 function renderKPIs() {
@@ -822,12 +956,14 @@ function formatEta(seconds) {
 }
 
 async function startLiveFetch(explicitCodes = null, forceOverride = null, isAutoLaunch = false) {
-  el("btnFetchLive").disabled = true;
+  clearTimeout(state.autoScanNextTimer);
+  state.autoScanNextTimer = null;
+
   const forceRefresh = forceOverride !== null ? forceOverride : el("forceRefreshCheck").checked;
   const delaySec = parseFloat(el("delaySecSelect").value) || 0.9;
   const concurrency = parseInt(el("concurrencySelect").value, 10) || 2;
-  const batchLimit = explicitCodes ? 0 : parseInt(el("batchLimitSelect").value, 10) || 0;
-  const cacheTtlDays = isAutoLaunch ? 1 : parseFloat(el("cacheTtlSelect").value) || 7;
+  const batchLimit = explicitCodes ? 0 : parseInt(el("batchLimitSelect").value, 10) || 50;
+  const cacheTtlDays = parseFloat(el("cacheTtlSelect").value) || 7;
 
   const payload = {
     group_id: state.groupId,
@@ -853,26 +989,26 @@ async function startLiveFetch(explicitCodes = null, forceOverride = null, isAuto
     });
     const job = await res.json();
     if (!res.ok) {
-      el("btnFetchLive").disabled = false;
       setSkeletonLoading(false);
+      updateScanToggleButtons();
       if (!isAutoLaunch) showToast(job.error || "スキャン開始に失敗しました");
       return;
     }
 
     if (job.done && job.total === 0) {
-      el("btnFetchLive").disabled = false;
       setSkeletonLoading(false);
+      updateScanToggleButtons();
       if (!isAutoLaunch) {
-        showToast(`全${job.skipped_cached.toLocaleString()}銘柄がキャッシュ有効期間内です（再取得は「強制再取得」をONに）。`);
+        showToast(`全${job.skipped_cached.toLocaleString()}銘柄がキャッシュ有効期間内です。`);
       }
       await runScreen();
       return;
     }
 
-    attachFetchPoller(job);
+    attachFetchPoller(job, Boolean(explicitCodes));
   } catch (err) {
-    el("btnFetchLive").disabled = false;
     setSkeletonLoading(false);
+    updateScanToggleButtons();
     if (!isAutoLaunch) showToast(`通信エラー: ${err}`);
   }
 }
@@ -884,23 +1020,15 @@ async function refreshPassedStocks() {
     return;
   }
   showToast(`合格 ${passedCodes.length}銘柄を最新データへ更新します...`);
-  await startLiveFetch(passedCodes, true);
+  await startLiveFetch(passedCodes, true, false);
 }
 
-async function stopLiveFetch() {
-  if (!state.fetchJobId) return;
-  el("btnStopFetch").disabled = true;
-  await fetch(`/api/fetch/stop/${state.fetchJobId}`, { method: "POST" });
-  showToast("一時停止しました。取得済み銘柄はすべてSQLiteに保存されています。");
-}
-
-function attachFetchPoller(job) {
+function attachFetchPoller(job, isExplicitRefresh = false) {
   state.fetchJobId = job.job_id;
-  el("btnFetchLive").disabled = true;
   el("btnStopFetch").disabled = false;
-  el("mobileScanLabel").textContent = "一時停止";
   el("fetchProgressBar").classList.remove("hidden");
   updateFetchBanner(job);
+  updateScanToggleButtons();
 
   let lastCompleted = -1;
   clearInterval(state.fetchPollTimer);
@@ -909,23 +1037,51 @@ function attachFetchPoller(job) {
     if (!sRes.ok) return;
     const status = await sRes.json();
     updateFetchBanner(status);
-    if (status.completed > lastCompleted && (status.completed - lastCompleted >= 3 || status.done)) {
+    if (status.completed > lastCompleted && (status.completed - lastCompleted >= 2 || status.done)) {
       lastCompleted = status.completed;
       await runScreen();
     }
     if (status.done) {
       clearInterval(state.fetchPollTimer);
       state.fetchJobId = null;
-      el("btnFetchLive").disabled = false;
       el("btnStopFetch").disabled = true;
-      el("mobileScanLabel").textContent = "続きから取得";
-      setTimeout(() => {
-        if (!state.fetchJobId) {
-          el("fetchProgressBar").classList.add("hidden");
-        }
-      }, 4500);
-      showToast(status.status_message || `取得完了: 成功 ${status.succeeded}銘柄`);
       await runScreen();
+
+      // Continuous auto-chaining: automatically fetch next batch after a polite 3.5s pause until 100% done!
+      const moreUnfetched = (status.remaining_after_batch || 0) > 0 || (state.coverage?.unfetched_in_universe || 0) > 0;
+      const shouldChainNext =
+        !isExplicitRefresh &&
+        state.autoScanEnabled &&
+        !status.paused &&
+        !status.stopped_by_user &&
+        moreUnfetched;
+
+      if (shouldChainNext) {
+        el("fetchProgressTitle").textContent = `バッチ完了（次バッチを 3.5秒後に自動開始します...）`;
+        updateScanToggleButtons();
+        state.autoScanNextTimer = setTimeout(() => {
+          state.autoScanNextTimer = null;
+          if (state.autoScanEnabled) {
+            startLiveFetch(null, false, true);
+          } else {
+            updateScanToggleButtons();
+          }
+        }, 3500);
+      } else {
+        if (status.paused) {
+          state.autoScanEnabled = false;
+        }
+        updateScanToggleButtons();
+        renderHeaderStatus();
+        setTimeout(() => {
+          if (!state.fetchJobId && !state.autoScanNextTimer) {
+            el("fetchProgressBar").classList.add("hidden");
+          }
+        }, 3500);
+        if (!moreUnfetched && !status.paused) {
+          showToast(`全銘柄の自動スキャンが完了しました（取得済 ${(state.coverage?.cached_live_in_universe || 0).toLocaleString()}社）`);
+        }
+      }
     }
   }, 1000);
 }
@@ -1614,6 +1770,162 @@ function closeDrawer() {
   el("detailDrawer").classList.add("hidden");
   el("detailDrawer").setAttribute("aria-hidden", "true");
   document.body.style.overflow = "";
+}
+
+/* =========================================================
+   LINE-STYLE AI INVESTMENT CONSULTATION CHAT
+   ========================================================= */
+function updateChatEngineBadge() {
+  const badge = el("chatEngineBadge");
+  if (!badge) return;
+  if (state.aiEngine?.gemini_enabled) {
+    badge.textContent = `Gemini (${state.aiEngine.model}) 連携中`;
+  } else {
+    badge.textContent = "ローカル財務分析エンジン（APIキー不要）";
+  }
+}
+
+function nowTimeStr() {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function initWelcomeChatMessage() {
+  if (state.chatHistory.length > 0) return;
+  const welcome =
+    "こんにちは！GGM投資相談チャットです。\n" +
+    "スキャン済みの財務データ（理論株価・自己資本比率・配当性向・営業CF・中国リスク）をもとに、割安優良株の抽出や個別銘柄診断をお手伝いします。\n\n" +
+    "下のワンタップ質問チップを押すか、銘柄名・4桁コードを入力してみてください！";
+  appendChatBubble("assistant", welcome, []);
+}
+
+function openChatModal() {
+  el("chatBackdrop").classList.remove("hidden");
+  el("chatModal").classList.remove("hidden");
+  el("chatModal").setAttribute("aria-hidden", "false");
+  document.body.style.overflow = "hidden";
+  scrollChatToBottom();
+}
+
+function closeChatModal() {
+  el("chatBackdrop").classList.add("hidden");
+  el("chatModal").classList.add("hidden");
+  el("chatModal").setAttribute("aria-hidden", "true");
+  document.body.style.overflow = "";
+}
+
+function clearChatHistory() {
+  state.chatHistory = [];
+  el("chatMessages").innerHTML = "";
+  initWelcomeChatMessage();
+}
+
+function scrollChatToBottom() {
+  const box = el("chatMessages");
+  if (box) {
+    requestAnimationFrame(() => {
+      box.scrollTop = box.scrollHeight;
+    });
+  }
+}
+
+function appendChatBubble(role, text, matchedCodes = []) {
+  const box = el("chatMessages");
+  const row = document.createElement("div");
+  row.className = `chat-row ${role === "user" ? "chat-row-user" : "chat-row-ai"}`;
+
+  let linksHtml = "";
+  if (role === "assistant" && matchedCodes && matchedCodes.length) {
+    const byShort = Object.fromEntries(state.results.map((r) => [r.short_code, r]));
+    const btns = matchedCodes
+      .filter((code) => byShort[code])
+      .map(
+        (code) =>
+          `<button type="button" class="chat-stock-pill" data-open-code="${escapeHtml(code)}">📊 ${escapeHtml(code)} ${escapeHtml(byShort[code].name.slice(0, 8))} 詳細</button>`
+      )
+      .join("");
+    if (btns) linksHtml = `<div class="chat-stock-links">${btns}</div>`;
+  }
+
+  row.innerHTML = `
+    ${role === "assistant" ? `<div class="chat-mini-avatar">GGM</div>` : ""}
+    <div class="chat-bubble-col">
+      <div class="chat-bubble">${escapeHtml(text)}</div>
+      ${linksHtml}
+    </div>
+    <span class="chat-time">${nowTimeStr()}</span>
+  `;
+
+  row.querySelectorAll("[data-open-code]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = state.results.find((r) => r.short_code === btn.dataset.openCode);
+      if (target) {
+        closeChatModal();
+        openDrawer(target);
+      }
+    });
+  });
+
+  box.appendChild(row);
+  scrollChatToBottom();
+  return row;
+}
+
+function appendTypingIndicator() {
+  const box = el("chatMessages");
+  const row = document.createElement("div");
+  row.className = "chat-row chat-row-ai";
+  row.id = "chatTypingRow";
+  row.innerHTML = `
+    <div class="chat-mini-avatar">GGM</div>
+    <div class="chat-bubble-col">
+      <div class="chat-bubble"><div class="typing-dots"><span></span><span></span><span></span></div></div>
+    </div>
+  `;
+  box.appendChild(row);
+  scrollChatToBottom();
+  return row;
+}
+
+async function sendChatMessage(message) {
+  if (state.chatSending) return;
+  state.chatSending = true;
+  el("btnSendChat").disabled = true;
+
+  appendChatBubble("user", message);
+  const typingRow = appendTypingIndicator();
+
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message,
+        history: state.chatHistory.slice(-6),
+        group_id: state.groupId,
+        sector_filter: state.sectorFilter,
+        include_watchlist: state.includeWatchlist,
+        params: readParamsFromUI(),
+      }),
+    });
+    const data = await res.json();
+    typingRow.remove();
+
+    const reply = data.reply || data.error || "回答を取得できませんでした。";
+    appendChatBubble("assistant", reply, data.matched_codes || []);
+    state.chatHistory.push({ role: "user", text: message });
+    state.chatHistory.push({ role: "assistant", text: reply });
+    if (data.engine === "gemini") {
+      state.aiEngine = { gemini_enabled: true, model: data.model || "gemini-2.5-flash" };
+      updateChatEngineBadge();
+    }
+  } catch (err) {
+    typingRow.remove();
+    appendChatBubble("assistant", `通信エラーが発生しました: ${err}`);
+  } finally {
+    state.chatSending = false;
+    el("btnSendChat").disabled = false;
+  }
 }
 
 function escapeHtml(str) {
