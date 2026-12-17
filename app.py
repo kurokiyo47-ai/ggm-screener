@@ -25,7 +25,7 @@ from fetcher import (
     StorageManager,
     fetch_single_ticker_yfinance,
 )
-from gordon_model import ScreeningParams, evaluate_stock, screen_stocks
+from gordon_model import YOICHI_HOLDING_PRESETS, ScreeningParams, evaluate_stock, screen_stocks
 from presets import PRESET_BY_CODE, PRESET_GROUPS, PRESET_STOCKS, get_preset_codes, normalize_jp_ticker
 
 BASE_DIR = Path(__file__).parent
@@ -205,6 +205,7 @@ class PresetsHandler(BaseAPIHandler):
                 "cache": self.storage.cache_stats(),
                 "active_job": self.fetch_manager.get_active_job(),
                 "passcode_sig": _passcode_signature(),
+                "yoichi_presets": YOICHI_HOLDING_PRESETS,
                 "ai_engine": {
                     "gemini_enabled": bool((os.environ.get("GEMINI_API_KEY") or "").strip()),
                     "model": GEMINI_MODEL if (os.environ.get("GEMINI_API_KEY") or "").strip() else "ローカル分析エンジン",
@@ -510,6 +511,12 @@ class ChatAdvisorHandler(BaseAPIHandler):
         params = ScreeningParams.from_dict(body.get("params") or {})
 
         codes = _resolve_universe_codes(self.storage, group_id, include_watchlist, sector_filter)
+        # Also pull any explicitly mentioned 4-char TSE code from SQLite cache even if outside current universe
+        import re as _re
+        for tok in _re.findall(r"(?<![0-9A-Za-z])([0-9][0-9A-Za-z]{3})(?![0-9A-Za-z年])", message):
+            norm = normalize_jp_ticker(tok)
+            if norm and norm not in codes:
+                codes.append(norm)
         raw_stocks, coverage = self.storage.get_stocks_for_screening(codes)
         screened = screen_stocks(raw_stocks, params)
 
@@ -537,7 +544,7 @@ class ExportCSVHandler(BaseAPIHandler):
         raw_stocks, _ = self.storage.get_stocks_for_screening(codes)
         screened = screen_stocks(raw_stocks, params)["results"]
         if passed_only:
-            screened = [r for r in screened if r["passes_all"]]
+            screened = [r for r in screened if r["is_undervalued"]]
 
         buf = io.StringIO()
         writer = csv.writer(buf)
@@ -548,35 +555,29 @@ class ExportCSVHandler(BaseAPIHandler):
                 "業種",
                 "判定",
                 "現在株価(円)",
-                "理論株価P*(円)",
-                "割安度/安全余裕率(%)",
-                "上昇余地(%)",
+                "利益モデル理論株価(円)",
+                "理論PER(倍)",
+                "利益モデル割安度(%)",
+                "配当モデル理論株価(円)",
+                "配当モデル割安度(%)",
                 "年間配当D0(円)",
                 "配当利回り(%)",
+                "対国債配当スプレッド(%)",
+                "対国債益利回りスプレッド(%)",
                 "配当成長率g実績(%)",
                 "配当成長率g適用(%)",
-                "市場織込g(%)",
-                "要求収益率r(%)",
                 "営業利益(億円)",
                 "営業利益率(%)",
                 "連続営業黒字(期)",
-                "営業利益YoY(%)",
                 "自己資本比率(%)",
                 "配当性向(%)",
                 "営業CF(億円)",
-                "フリーCF(億円)",
-                "連続営業CF黒字(期)",
-                "営業CF/営業利益倍率",
                 "非減配年数(最大10年)",
                 "過去5年配当推移",
                 "年率標準偏差(%)",
                 "時価総額(億円)",
-                "単年急増注意",
-                "高配当性向注意",
-                "外需・中国注意",
+                "注意バッジ",
                 "総合スコア",
-                "データ種別",
-                "不合格理由",
             ]
         )
 
@@ -587,42 +588,53 @@ class ExportCSVHandler(BaseAPIHandler):
             return f"{v}" if v is not None else ""
 
         for r in screened:
+            warns = []
+            if r["yoichi_deficit"]:
+                warns.append("赤字(算出対象外)")
+            if r["special_profit_low_roe_warn"]:
+                warns.append("特益・低ROE注意")
+            if r["weak_vs_jgb_warn"]:
+                warns.append("国債対比妙味薄")
+            if r["high_payout_risk"]:
+                warns.append("高配当性向注意")
+            if r["low_equity_risk"]:
+                warns.append("低自己資本比率注意")
+            if r["small_cap_risk"]:
+                warns.append("超小型株注意")
+            if r["china_risk"]:
+                warns.append("外需・中国注意")
+            if r["high_volatility"]:
+                warns.append("値動き荒い注意")
             writer.writerow(
                 [
                     r["short_code"],
                     r["name"],
                     r["sector"],
-                    "合格" if r["passes_all"] else "対象外",
+                    "割安" if r["is_undervalued"] else "対象外",
                     _num(r["current_price"]),
-                    _num(r["intrinsic_price"]),
-                    _pct(r["margin_of_safety"]),
-                    _pct(r["upside_pct"]),
+                    "赤字" if r["yoichi_deficit"] else _num(r["yoichi_intrinsic_price"]),
+                    _num(r["yoichi_theoretical_per"]),
+                    _pct(r["yoichi_margin_of_safety"]),
+                    _num(r["dividend_intrinsic_price"]),
+                    _pct(r["dividend_margin_of_safety"]),
                     _num(r["d0"]),
                     _pct(r["dividend_yield"]),
+                    _pct(r["div_spread_jgb"]),
+                    _pct(r["earnings_spread_jgb"]),
                     _pct(r["g_raw"]),
                     _pct(r["g_used"]),
-                    _pct(r["implied_g"]),
-                    _pct(r["discount_rate"]),
                     _num(r["op_income_oku"]),
                     _pct(r["op_margin"]),
                     r["consecutive_profitable_years"],
-                    _pct(r["op_yoy_growth"]),
                     _pct(r["equity_ratio"]),
                     _pct(r["payout_ratio"]),
                     _num(r["ocf_oku"]),
-                    _num(r["fcf_oku"]),
-                    r["consecutive_positive_ocf_years"],
-                    _num(r["ocf_to_op_ratio"]),
                     r["consecutive_non_cut_years"],
                     r["div_trend_5y_str"],
                     _pct(r["annual_volatility"]),
                     _num(r["market_cap_oku"]),
-                    "単年急増注意" if r["single_year_div_spike"] else "",
-                    "高配当性向注意" if r["high_payout_risk"] else "",
-                    r["china_risk_reason"] if r["china_risk"] else "",
+                    " / ".join(warns),
                     r["score"],
-                    "Yahoo Finance",
-                    " / ".join(r["fail_reasons"]),
                 ]
             )
 

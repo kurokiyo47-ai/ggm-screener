@@ -25,7 +25,7 @@ DATA_DIR = Path(os.environ.get("DATA_DIR") or (Path(__file__).parent / "data"))
 WATCHLIST_PATH = DATA_DIR / "watchlist.json"
 
 DEFAULT_CACHE_TTL_DAYS = 7.0
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 READ_MIN_SCHEMA_VERSION = 2
 
 JPX_UNIVERSE_IDS = {
@@ -278,9 +278,10 @@ def fetch_single_ticker_yfinance(
         or code.replace(".T", "")
     )
 
-    # 1) Annual Income Statement
+    # 1) Annual Income Statement (Operating Income, Revenue, Net Income, Diluted/Basic EPS)
     financial_history: List[Dict[str, Any]] = []
     latest_net_income: Optional[float] = None
+    eps_history: List[float] = []
     try:
         inc = ticker.income_stmt
         if inc is not None and not inc.empty:
@@ -295,14 +296,18 @@ def fetch_single_ticker_yfinance(
 
             rev_row, _ = _extract_statement_row(inc, ["Total Revenue", "Operating Revenue"])
             ni_row, _ = _extract_statement_row(inc, ["Net Income", "Net Income Common Stockholders"])
+            eps_row, _ = _extract_statement_row(inc, ["Diluted EPS", "Basic EPS"])
 
             for col in sorted(inc.columns):
                 year_str = str(col)[:4]
                 op_val = _safe_float(op_row.get(col)) if op_row is not None else None
                 rev_val = _safe_float(rev_row.get(col)) if rev_row is not None else None
                 ni_val = _safe_float(ni_row.get(col)) if ni_row is not None else None
+                eps_val = _safe_float(eps_row.get(col)) if eps_row is not None else None
                 if ni_val is not None:
                     latest_net_income = ni_val
+                if eps_val is not None:
+                    eps_history.append(eps_val)
                 if op_val is not None or rev_val is not None:
                     financial_history.append(
                         {
@@ -395,7 +400,14 @@ def fetch_single_ticker_yfinance(
     if payout_ratio is None and latest_cash_div_paid and latest_net_income and latest_net_income > 0:
         payout_ratio = latest_cash_div_paid / latest_net_income
 
-    eps = _safe_float(info.get("trailingEps")) or _safe_float(info.get("forwardEps"))
+    forward_eps = _safe_float(info.get("forwardEps"))
+    trailing_eps = _safe_float(info.get("trailingEps"))
+    if trailing_eps is None and eps_history:
+        trailing_eps = eps_history[-1]
+    avg_eps = round(sum(eps_history) / len(eps_history), 2) if eps_history else None
+    eps = forward_eps if forward_eps is not None else trailing_eps
+    forward_pe = _safe_float(info.get("forwardPE"))
+    trailing_pe = _safe_float(info.get("trailingPE"))
 
     now = time.time()
     return {
@@ -413,10 +425,15 @@ def fetch_single_ticker_yfinance(
         "current_price": price,
         "dividend_rate": _safe_float(info.get("dividendRate")),
         "market_cap": _safe_float(info.get("marketCap")),
-        "per": _safe_float(info.get("trailingPE")) or _safe_float(info.get("forwardPE")),
+        "per": forward_pe or trailing_pe,
+        "forward_pe": forward_pe,
+        "trailing_pe": trailing_pe,
         "pbr": _safe_float(info.get("priceToBook")),
         "roe": _safe_float(info.get("returnOnEquity")),
         "eps": eps,
+        "forward_eps": forward_eps,
+        "trailing_eps": trailing_eps,
+        "avg_eps": avg_eps,
         "equity_ratio": latest_equity_ratio,
         "payout_ratio": payout_ratio,
         "annual_volatility": annual_volatility,

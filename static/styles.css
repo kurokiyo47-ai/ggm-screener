@@ -737,7 +737,220 @@ input[type="range"] { width: 100%; accent-color: var(--brand); cursor: pointer; 
 .chip button { background: none; border: none; color: var(--brand); cursor: pointer; font-size: 14px; line-height: 1; padding: 0; }
 
 /* Main Content */
-.main-content { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.main-content { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+/* =========================================================
+   YOICHI MODE SWITCHER & CHALKBOARD STATUS BAR
+   ========================================================= */
+.yoichi-mode-bar {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mode-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mode-segmented {
+  display: inline-flex;
+  background: #edf2ee;
+  padding: 3px;
+  border-radius: 10px;
+  gap: 3px;
+}
+
+.mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 800;
+  padding: 7px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.mode-btn.active {
+  background: var(--brand);
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 81, 50, 0.24);
+}
+
+.holding-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.holding-pill {
+  border: 1px solid var(--border-strong);
+  background: #f8faf9;
+  color: var(--text);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: all 0.15s ease;
+}
+
+.holding-pill .hp-sub {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.holding-pill.active {
+  background: var(--gold-soft);
+  border-color: var(--gold);
+  color: #713f12;
+  box-shadow: 0 1px 4px rgba(212, 175, 55, 0.28);
+}
+
+.holding-pill.active .hp-sub {
+  color: #854d0e;
+}
+
+/* Deep Green x Gold Chalkboard Mini Status Bar */
+.chalkboard-bar {
+  background: linear-gradient(135deg, #0b3f27 0%, #0f5132 65%, #14633e 100%);
+  color: #f8fafc;
+  border: 1.5px solid #d4af37;
+  border-radius: 9px;
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  font-variant-numeric: tabular-nums;
+}
+
+.chalk-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f4d97a;
+  flex-shrink: 0;
+  box-shadow: 0 0 6px rgba(244, 217, 122, 0.85);
+}
+
+.panel-yoichi-settings {
+  border-color: #d4af37;
+  background: linear-gradient(180deg, #fffdf6 0%, #ffffff 42%);
+}
+
+.input-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.ref-details {
+  margin-top: 8px;
+  background: #f8faf9;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 9px;
+  font-size: 11.5px;
+}
+
+.ref-details summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--brand);
+}
+
+/* Dual-model valuation strip on mobile cards */
+.sc-dual-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+  margin-bottom: 8px;
+}
+
+.sc-model-box {
+  background: #f8faf9;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 9px;
+}
+
+.sc-model-box.model-primary {
+  background: #f2f9f5;
+  border-color: var(--brand-border);
+}
+
+.sc-model-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.sc-model-price {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text);
+  margin-top: 1px;
+}
+
+.sc-model-sub {
+  font-size: 10.5px;
+  margin-top: 1px;
+}
+
+.badge-good {
+  display: inline-block;
+  background: var(--brand-soft);
+  color: var(--brand);
+  border: 1px solid var(--brand-border);
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.badge-jgb-warn {
+  display: inline-block;
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.badge-roe-warn {
+  display: inline-block;
+  background: #fdf2f8;
+  color: #be185d;
+  border: 1px solid #f9a8d4;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+}
 
 /* Top Filter Card: Quick Presets + China-Risk & 5Y Non-Cut Toggles */
 .top-filter-card {
@@ -1783,6 +1996,13 @@ input[type="range"] { width: 100%; accent-color: var(--brand); cursor: pointer; 
     padding: 10px calc(10px + env(safe-area-inset-right)) calc(86px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left));
     gap: 11px;
   }
+
+  .mode-switch-row { flex-direction: column; align-items: stretch; }
+  .mode-segmented { width: 100%; }
+  .mode-btn { flex: 1; text-align: center; padding: 7px 8px; font-size: 12.5px; }
+  .holding-pills { width: 100%; justify-content: space-between; }
+  .holding-pill { flex: 1; justify-content: center; padding: 6px 6px; font-size: 11.5px; }
+  .chalkboard-bar { font-size: 11px; padding: 6px 10px; }
 
   .top-filter-card { padding: 10px 11px; }
   .quick-switch-chip { font-size: 12px; padding: 6px 9px; flex: 1 1 auto; }

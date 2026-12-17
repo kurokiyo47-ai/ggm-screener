@@ -13,7 +13,9 @@ const state = {
   results: [],
   summary: null,
   cache: null,
-  filterTab: "passed",
+  valuationMode: "yoichi", // "yoichi" (default) | "dividend"
+  holdingPeriod: 10, // 5 | 10 | 20
+  filterTab: "undervalued", // undervalued | notable | all | favorites
   chartTab: "scatter",
   searchQuery: "",
   sortKey: "margin_of_safety",
@@ -176,6 +178,12 @@ function bindPasscodeEvents() {
     }
   });
 }
+
+const YOICHI_HOLDING_PRESETS = {
+  5: { years: 5, label: "5年保有", r: 0.080, g_cap: 0.020, max_per: 16.7, std_70y: 11.3 },
+  10: { years: 10, label: "10年保有", r: 0.072, g_cap: 0.020, max_per: 19.2, std_70y: 8.2 },
+  20: { years: 20, label: "20年保有", r: 0.063, g_cap: 0.018, max_per: 22.2, std_70y: 6.3 },
+};
 
 const QUICK_PRESETS = {
   default: {
@@ -456,7 +464,17 @@ function setSkeletonLoading(loading) {
 }
 
 function readParamsFromUI() {
+  const hp = YOICHI_HOLDING_PRESETS[state.holdingPeriod] || YOICHI_HOLDING_PRESETS[10];
+  const jgbPct = parseFloat(el("jgb10yYield")?.value);
+  const depPct = parseFloat(el("depositRate")?.value);
   return {
+    valuation_mode: state.valuationMode,
+    holding_period: state.holdingPeriod,
+    yoichi_r: hp.r,
+    yoichi_g_cap: hp.g_cap,
+    yoichi_min_spread: 0.035,
+    jgb_10y_yield: Number.isFinite(jgbPct) ? jgbPct / 100 : 0.0266,
+    deposit_rate: Number.isFinite(depPct) ? depPct / 100 : 0.003,
     discount_rate: parseFloat(el("discountRate").value) / 100,
     g_cap: parseFloat(el("gCap").value) / 100,
     g_cap_bonus: Math.max(0.028, parseFloat(el("gCap").value) / 100),
@@ -542,6 +560,35 @@ function updateSliderLabels() {
 
   el("payoutSliderGroup").style.opacity = el("enablePayoutLimit").checked ? "1" : "0.45";
   el("ocfYearsGroup").style.opacity = el("requirePositiveOcf").checked ? "1" : "0.45";
+  updateYoichiModeUI();
+}
+
+function updateYoichiModeUI() {
+  const isYoichi = state.valuationMode === "yoichi";
+  const hp = YOICHI_HOLDING_PRESETS[state.holdingPeriod] || YOICHI_HOLDING_PRESETS[10];
+  const jgbVal = parseFloat(el("jgb10yYield")?.value);
+  const jgbStr = Number.isFinite(jgbVal) ? jgbVal.toFixed(2) : "2.66";
+
+  document.querySelectorAll("[data-valuation-mode]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.valuationMode === state.valuationMode);
+  });
+  document.querySelectorAll("[data-holding-period]").forEach((btn) => {
+    btn.classList.toggle("active", Number(btn.dataset.holdingPeriod) === state.holdingPeriod);
+  });
+
+  const hpGroup = el("holdingPresetGroup");
+  const chalkBar = el("yoichiChalkboardBar");
+  if (hpGroup) hpGroup.classList.toggle("hidden", !isYoichi);
+  if (chalkBar) chalkBar.classList.toggle("hidden", !isYoichi);
+
+  const statusTxt = el("yoichiStatusText");
+  if (statusTxt) {
+    statusTxt.textContent = `洋一モード中｜${hp.label} r=${(hp.r * 100).toFixed(1)}% / g上限${(hp.g_cap * 100).toFixed(1)}% / 理論PER上限${hp.max_per.toFixed(1)}倍 / 国債${jgbStr}%（70年参考σ ${hp.std_70y}%）`;
+  }
+  const noteEl = el("yoichiFormulaNote");
+  if (noteEl) {
+    noteEl.textContent = `${hp.label}: r=${(hp.r * 100).toFixed(1)}% / g上限=${(hp.g_cap * 100).toFixed(1)}%（分母下限3.5%ガード・理論PER上限${hp.max_per.toFixed(1)}倍）`;
+  }
 }
 
 function populateUniverseDropdowns() {
@@ -686,6 +733,37 @@ function bindEvents() {
   el("includeWatchlist").addEventListener("change", (e) => {
     state.includeWatchlist = e.target.checked;
     runScreen();
+  });
+
+  // Yoichi Mode / Traditional Mode Switcher & Holding Period Presets
+  document.querySelectorAll("[data-valuation-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.valuationMode = btn.dataset.valuationMode;
+      updateYoichiModeUI();
+      showToast(state.valuationMode === "yoichi" ? "洋一モード（利益還元モデル）へ切り替えました" : "従来（配当モデル）へ切り替えました");
+      runScreen();
+    });
+  });
+
+  document.querySelectorAll("[data-holding-period]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.holdingPeriod = parseInt(btn.dataset.holdingPeriod, 10) || 10;
+      updateYoichiModeUI();
+      const hp = YOICHI_HOLDING_PRESETS[state.holdingPeriod];
+      showToast(`保有期間「${hp.label}」（r=${(hp.r * 100).toFixed(1)}% / g上限${(hp.g_cap * 100).toFixed(1)}%）を適用`);
+      runScreen();
+    });
+  });
+
+  ["jgb10yYield", "depositRate"].forEach((id) => {
+    el(id).addEventListener("input", () => {
+      updateYoichiModeUI();
+      runScreen();
+    });
+    el(id).addEventListener("change", () => {
+      updateYoichiModeUI();
+      runScreen();
+    });
   });
 
   // Top-bar quick toggles (Volatility, Payout Risk, Liquidity, China Risk, 5Y Non-Cut)
@@ -1168,7 +1246,7 @@ async function pauseAutoScan() {
 
 function renderKPIs() {
   const s = state.summary || {};
-  el("kpiPassed").textContent = `${s.passed_count ?? 0} 銘柄`;
+  el("kpiPassed").textContent = `${s.undervalued_count ?? 0} 銘柄`;
   el("kpiPassedSub").textContent = `取得済 ${s.total_count ?? 0} 銘柄中（5年非減配: ${s.no_cut_5y_count ?? 0}）`;
   el("kpiAvgMos").textContent = fmtPct(s.avg_margin_of_safety, 1, true);
   el("kpiAvgOpMargin").textContent = fmtPct(s.avg_op_margin, 1);
@@ -1176,7 +1254,7 @@ function renderKPIs() {
   el("kpiAvgYield").textContent = fmtPct(s.avg_dividend_yield, 2);
   el("kpiAvgGSub").textContent = `配当性向 ${fmtPct(s.avg_payout_ratio, 1)} / g ${fmtPct(s.avg_g_used, 2)}`;
 
-  el("tabPassed").textContent = `合格 (${s.passed_count ?? 0})`;
+  el("tabUndervalued").textContent = `割安 (${s.undervalued_count ?? 0})`;
   el("tabNotable").textContent = `注目 (${s.notable_count ?? 0})`;
   el("tabAll").textContent = `全取得済 (${s.total_count ?? 0})`;
 }
@@ -1248,13 +1326,13 @@ async function startLiveFetch(explicitCodes = null, forceOverride = null, isAuto
 }
 
 async function refreshPassedStocks() {
-  const passedCodes = state.results.filter((r) => r.passes_all).map((r) => r.code);
-  if (!passedCodes.length) {
-    showToast("現在合格している銘柄がありません。");
+  const targetCodes = state.results.filter((r) => r.is_undervalued).map((r) => r.code);
+  if (!targetCodes.length) {
+    showToast("現在割安判定の銘柄がありません。");
     return;
   }
-  showToast(`合格 ${passedCodes.length}銘柄を最新データへ更新します...`);
-  await startLiveFetch(passedCodes, true, false);
+  showToast(`割安 ${targetCodes.length}銘柄を最新データへ更新します...`);
+  await startLiveFetch(targetCodes, true, false);
 }
 
 function attachFetchPoller(job, isExplicitRefresh = false) {
@@ -1333,7 +1411,7 @@ function updateFetchBanner(job) {
 
 async function exportCsv() {
   const params = readParamsFromUI();
-  const passedOnly = state.filterTab === "passed";
+  const passedOnly = state.filterTab === "undervalued";
   const res = await fetch("/api/export/csv", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1396,8 +1474,8 @@ function getFilteredAndSortedResults() {
   if (exHighPayout) rows = rows.filter((r) => !r.high_payout_risk);
   if (exSmallCap) rows = rows.filter((r) => !r.small_cap_risk);
 
-  if (state.filterTab === "passed") {
-    rows = rows.filter((r) => r.passes_all);
+  if (state.filterTab === "undervalued") {
+    rows = rows.filter((r) => r.is_undervalued);
   } else if (state.filterTab === "notable") {
     const notables = rows.filter((r) => r.is_notable);
     rows = notables.length ? notables : rows.slice().sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, 20);
@@ -1465,9 +1543,9 @@ function renderResults() {
       emptyBtn.classList.toggle("hidden", Boolean(state.fetchJobId));
     } else {
       emptyText.textContent =
-        "現在の条件に一致する完全合格銘柄がありません。「注目（スコア上位）」タブで準合格の優良候補を確認するか、条件を微調整してください。";
+        "現在の条件に一致する割安銘柄がありません。「注目（スコア上位）」または「全取得済」タブで候補を確認するか、条件を調整してください。";
       emptyBtn.classList.add("hidden");
-      if (state.filterTab === "passed" && state.results.length > 0) {
+      if (state.filterTab === "undervalued" && state.results.length > 0) {
         emptyNotableBtn.classList.remove("hidden");
       }
     }
@@ -1521,21 +1599,48 @@ function renderResults() {
         : "";
 
     const chinaBadge = r.china_risk
-      ? `<span class="badge-china" title="${escapeHtml(r.china_risk_reason || "外需・中国関連")}">外需・中国注意</span>`
+      ? `<span class="badge-china" title="${escapeHtml(r.china_risk_reason || "外需・中国関連")}">外需・中国関連注意</span>`
       : "";
     const spikeBadge = r.single_year_div_spike
-      ? `<span class="badge-spike" title="直近配当が前年比 ${fmtPct(r.single_year_div_spike_pct, 0, true)} 急増（理論株価はトレンド安定化済）">単年急増注意</span>`
+      ? `<span class="badge-spike" title="直近配当が前年比 ${fmtPct(r.single_year_div_spike_pct, 0, true)} 急増">単年急増注意</span>`
       : "";
     const highPayoutBadge = r.high_payout_risk
-      ? `<span class="badge-highpayout" title="配当性向70%以上（減配リスク注意）">高配当性向注意</span>`
+      ? `<span class="badge-highpayout" title="配当性向70%以上">高配当性向注意</span>`
+      : "";
+    const cut5yBadge = r.had_cut_5y
+      ? `<span class="badge-spike" title="過去5年以内に減配実績あり">5年内減配あり</span>`
+      : "";
+    const smallCapBadge = r.small_cap_risk
+      ? `<span class="badge-highpayout" title="時価総額100億円未満">超小型株注意</span>`
+      : "";
+    const lowEqBadge = r.low_equity_risk
+      ? `<span class="badge-highpayout" title="自己資本比率35%未満">低自己資本比率注意</span>`
+      : "";
+    const roeWarnBadge = r.special_profit_low_roe_warn
+      ? `<span class="badge-roe-warn" title="${escapeHtml((r.special_profit_low_roe_reasons || []).join(" / "))}">特益・低ROE注意</span>`
+      : "";
+    const jgbWarnBadge = r.weak_vs_jgb_warn
+      ? `<span class="badge-jgb-warn" title="対10年国債 配当スプレッド +1.5%未満">国債対比で妙味薄い注意</span>`
+      : "";
+    const deficitBadge = r.yoichi_deficit
+      ? `<span class="badge-highvol">赤字(算出対象外)</span>`
       : "";
     const volBadge = r.low_volatility
       ? `<span class="badge-lowvol" title="年率標準偏差 18%以下">低ボラ安定</span>`
       : r.high_volatility
         ? `<span class="badge-highvol" title="年率標準偏差 25%超">値動き荒い注意</span>`
         : "";
+    const goodNonCutBadge = r.no_cut_5y ? `<span class="badge-good">5年非減配</span>` : "";
+    const goodOcfBadge = r.ocf_positive ? `<span class="badge-good">営業CFプラス</span>` : "";
+
     const volCls = r.low_volatility ? "val-pos" : r.high_volatility ? "val-neg" : "";
     const favActive = isFavorite(r.code);
+    const isYoichiMode = state.valuationMode === "yoichi";
+
+    const yPriceStr = r.yoichi_deficit ? "赤字(対象外)" : fmtYen(r.yoichi_intrinsic_price);
+    const yPerSub = r.yoichi_theoretical_per ? `理論PER ${r.yoichi_theoretical_per.toFixed(1)}倍` : "";
+    const yMosCls = r.yoichi_margin_of_safety !== null && r.yoichi_margin_of_safety > 0 ? "val-pos" : "val-neg";
+    const dMosCls = r.dividend_margin_of_safety !== null && r.dividend_margin_of_safety > 0 ? "val-pos" : "val-neg";
 
     const nonCutText = r.consecutive_non_cut_years > 0 ? `非減配 ${r.consecutive_non_cut_years}年` : "直近減配あり";
     const nonCutBadge =
@@ -1544,20 +1649,27 @@ function renderResults() {
         : `<span class="sub-tag">${nonCutText}</span>`;
     const googleUrl = chinaGoogleSearchUrl(r.name);
 
-    const statusBadgesHtml = `
-      <div class="badge-row">
-        ${r.passes_all ? `<span class="badge-pass">✓ 合格</span>` : r.is_notable ? `<span class="badge-notable">★ 注目</span>` : `<span class="badge-fail">対象外</span>`}
-        ${volBadge}
-        ${highPayoutBadge}
-        ${chinaBadge}
-        ${spikeBadge}
-      </div>
-      ${!r.passes_all && r.fail_reasons && r.fail_reasons.length ? `<span class="fail-reason-text">${escapeHtml(r.fail_reasons.slice(0, 2).join(" / "))}</span>` : ""}
-    `;
+    const allBadgesHtml = [
+      r.is_undervalued ? `<span class="badge-pass">✓ 割安</span>` : r.is_notable ? `<span class="badge-notable">★ 注目</span>` : `<span class="badge-fail">対象外</span>`,
+      deficitBadge,
+      volBadge,
+      goodNonCutBadge,
+      goodOcfBadge,
+      roeWarnBadge,
+      jgbWarnBadge,
+      highPayoutBadge,
+      cut5yBadge,
+      lowEqBadge,
+      smallCapBadge,
+      chinaBadge,
+      spikeBadge,
+    ]
+      .filter(Boolean)
+      .join("");
 
-    // 1) Desktop Table Row
+    // 1) Desktop Table Row (Dual-model side-by-side)
     const tr = document.createElement("tr");
-    if (r.passes_all) tr.className = "row-pass";
+    if (r.is_undervalued) tr.className = "row-pass";
     tr.innerHTML = `
       <td><button type="button" class="btn-star${favActive ? " is-fav" : ""}" data-fav-btn title="お気に入り登録">${favActive ? "★" : "☆"}</button></td>
       <td><span class="code-badge">${escapeHtml(r.short_code)}</span></td>
@@ -1568,13 +1680,12 @@ function renderResults() {
         </div>
       </td>
       <td class="num">${fmtYen(r.current_price)}</td>
-      <td class="num"><strong>${fmtYen(r.intrinsic_price)}</strong>${r.d0_stabilized ? `<span class="sub-tag">急増補正済</span>` : ""}</td>
+      <td class="num"><strong>${yPriceStr}</strong><span class="sub-tag">${yPerSub}${r.yoichi_margin_of_safety !== null ? ` (${fmtPct(r.yoichi_margin_of_safety, 0, true)})` : ""}</span></td>
+      <td class="num"><strong>${fmtYen(r.dividend_intrinsic_price)}</strong><span class="sub-tag">${r.dividend_margin_of_safety !== null ? fmtPct(r.dividend_margin_of_safety, 0, true) : "—"}${r.d0_stabilized ? " 補正" : ""}</span></td>
       <td class="num ${mosCls}">${fmtPct(r.margin_of_safety, 1, true)}<span class="sub-tag">上昇 ${fmtPct(r.upside_pct, 0, true)}</span></td>
-      <td class="num ${volCls}">${fmtPct(r.annual_volatility, 1)}${volBadge ? `<span class="sub-tag">${r.low_volatility ? "低ボラ" : "値動き荒い"}</span>` : ""}</td>
-      <td class="num">${fmtPct(r.dividend_yield, 2)}<span class="sub-tag">${r.d0 !== null ? `¥${r.d0}` : ""}</span></td>
+      <td class="num ${volCls}">${fmtPct(r.annual_volatility, 1)}</td>
+      <td class="num">${fmtPct(r.dividend_yield, 2)}<span class="sub-tag">対国債 ${fmtPct(r.div_spread_jgb, 2, true)}</span></td>
       <td class="num">${nonCutBadge}<span class="div-trend-str">${escapeHtml(r.div_trend_5y_str || "—")}</span></td>
-      <td class="num">${fmtPct(r.g_used, 2)}${gCapHtml}${gRawSub}</td>
-      <td class="num">${fmtOku(r.op_income_oku)}${opMetricSub}</td>
       <td class="num">${fmtPct(r.op_margin, 1)}</td>
       <td class="num ${eqCls}">${fmtPct(r.equity_ratio, 1)}${eqSub}</td>
       <td class="num ${payoutCls}">${fmtPct(r.payout_ratio, 1)}</td>
@@ -1585,19 +1696,31 @@ function renderResults() {
           <div class="score-bar"><div class="score-bar-fill" style="width:${Math.min(100, r.score)}%"></div></div>
         </div>
       </td>
-      <td>${statusBadgesHtml}</td>
+      <td><div class="badge-row">${allBadgesHtml}</div></td>
     `;
     tr.querySelector("[data-fav-btn]").addEventListener("click", (ev) => toggleFavorite(r, ev));
     tr.addEventListener("click", () => openDrawer(r));
     tbody.appendChild(tr);
 
-    // 2) Mobile Stock Card (<= 768px)
+    // 2) Mobile Stock Card (Dual-model side-by-side + all badges, zero auto-exclusion)
     const card = document.createElement("article");
-    card.className = `stock-card${r.passes_all ? " card-pass" : ""}`;
-    const warnRowHtml =
-      volBadge || highPayoutBadge || chinaBadge || spikeBadge
-        ? `<div class="sc-warn-row">${volBadge}${highPayoutBadge}${chinaBadge}${spikeBadge}</div>`
-        : "";
+    card.className = `stock-card${r.is_undervalued ? " card-pass" : ""}`;
+    const cardBadgesHtml = [
+      deficitBadge,
+      volBadge,
+      goodNonCutBadge,
+      goodOcfBadge,
+      roeWarnBadge,
+      jgbWarnBadge,
+      highPayoutBadge,
+      cut5yBadge,
+      lowEqBadge,
+      smallCapBadge,
+      chinaBadge,
+      spikeBadge,
+    ]
+      .filter(Boolean)
+      .join("");
     card.innerHTML = `
       <div class="sc-top">
         <div class="sc-title-block">
@@ -1614,20 +1737,33 @@ function renderResults() {
             <span class="sc-score-pill">スコア ${r.score.toFixed(0)}</span>
             <button type="button" class="btn-star${favActive ? " is-fav" : ""}" data-fav-btn aria-label="お気に入り">${favActive ? "★" : "☆"}</button>
           </div>
-          ${r.passes_all ? `<span class="badge-pass">✓ 合格</span>` : r.is_notable ? `<span class="badge-notable">★ 注目</span>` : `<span class="badge-fail">対象外</span>`}
+          ${r.is_undervalued ? `<span class="badge-pass">✓ 割安</span>` : r.is_notable ? `<span class="badge-notable">★ 注目</span>` : `<span class="badge-fail">対象外</span>`}
         </div>
       </div>
 
-      ${warnRowHtml}
+      ${cardBadgesHtml ? `<div class="sc-warn-row">${cardBadgesHtml}</div>` : ""}
 
       <div class="sc-val-strip">
         <div class="sc-prices">
-          <span class="sc-price-label">現在株価 → 理論株価 P*${r.d0_stabilized ? " (急増補正)" : ""}</span>
-          <span class="sc-price-main">${fmtYen(r.current_price)} → <strong>${fmtYen(r.intrinsic_price)}</strong></span>
+          <span class="sc-price-label">現在株価（配当利回り ${fmtPct(r.dividend_yield, 2)} / 対国債 ${fmtPct(r.div_spread_jgb, 2, true)}）</span>
+          <span class="sc-price-main">${fmtYen(r.current_price)}</span>
         </div>
         <div class="sc-gap-box">
           <div class="sc-gap-val ${mosCls}">${fmtPct(r.margin_of_safety, 1, true)}</div>
-          <div class="sc-gap-sub">理論乖離(上昇 ${fmtPct(r.upside_pct, 1, true)})</div>
+          <div class="sc-gap-sub">${isYoichiMode ? "利益モデル割安度" : "配当モデル割安度"}</div>
+        </div>
+      </div>
+
+      <div class="sc-dual-grid">
+        <div class="sc-model-box${isYoichiMode ? " model-primary" : ""}">
+          <div class="sc-model-label">🎓 利益モデル P*（${yPerSub || "—"}）</div>
+          <div class="sc-model-price">${yPriceStr}</div>
+          <div class="sc-model-sub ${yMosCls}">割安度 ${fmtPct(r.yoichi_margin_of_safety, 1, true)}</div>
+        </div>
+        <div class="sc-model-box${!isYoichiMode ? " model-primary" : ""}">
+          <div class="sc-model-label">💰 配当モデル P*（g=${fmtPct(r.g_used, 1)}）</div>
+          <div class="sc-model-price">${fmtYen(r.dividend_intrinsic_price)}</div>
+          <div class="sc-model-sub ${dMosCls}">割安度 ${fmtPct(r.dividend_margin_of_safety, 1, true)}</div>
         </div>
       </div>
 
@@ -1635,12 +1771,12 @@ function renderResults() {
         <div class="sc-m-box">
           <div class="sc-m-label">自己資本比率</div>
           <div class="sc-m-val ${eqCls}">${fmtPct(r.equity_ratio, 1)}</div>
-          <div class="sc-m-sub">${r.equity_exempted ? "金融免除" : "財務安全性"}</div>
+          <div class="sc-m-sub">${r.low_equity_risk ? "35%未満注意" : "財務安全性"}</div>
         </div>
         <div class="sc-m-box">
           <div class="sc-m-label">配当性向</div>
           <div class="sc-m-val ${payoutCls}">${fmtPct(r.payout_ratio, 1)}</div>
-          <div class="sc-m-sub">利回り ${fmtPct(r.dividend_yield, 2)}</div>
+          <div class="sc-m-sub">営業利益率 ${fmtPct(r.op_margin, 1)}</div>
         </div>
         <div class="sc-m-box">
           <div class="sc-m-label">営業CF</div>
@@ -1655,10 +1791,9 @@ function renderResults() {
       </div>
 
       <div class="sc-footer">
-        <span>営業利益率 ${fmtPct(r.op_margin, 1)} ・ 時価総額 ${fmtOku(r.market_cap_oku)}</span>
+        <span>時価総額 ${fmtOku(r.market_cap_oku)} ・ 益利回り対国債 ${fmtPct(r.earnings_spread_jgb, 2, true)}</span>
         <span>詳細を見る ›</span>
       </div>
-      ${!r.passes_all && r.fail_reasons && r.fail_reasons.length ? `<div class="sc-fail-line">✕ ${escapeHtml(r.fail_reasons.slice(0, 2).join(" / "))}</div>` : ""}
     `;
     card.querySelector("[data-fav-btn]").addEventListener("click", (ev) => toggleFavorite(r, ev));
     card.addEventListener("click", () => openDrawer(r));
@@ -1682,6 +1817,9 @@ function renderScatterChart(container) {
   let source = state.results;
   if (el("excludeChinaRisk").checked) source = source.filter((r) => !r.china_risk);
   if (el("require5yNonCut").checked) source = source.filter((r) => r.no_cut_5y);
+  if (el("requireLowVol22").checked) source = source.filter((r) => r.annual_volatility === null || r.annual_volatility <= 0.22);
+  if (el("excludeHighPayout70").checked) source = source.filter((r) => !r.high_payout_risk);
+  if (el("excludeSmallCap100").checked) source = source.filter((r) => !r.small_cap_risk);
 
   const points = source.filter(
     (r) => r.op_margin !== null && r.margin_of_safety !== null && r.margin_of_safety > -1.5 && r.margin_of_safety < 1.2
@@ -1742,16 +1880,16 @@ function renderScatterChart(container) {
     const cy = sy(p.margin_of_safety * 100);
     const rSize = p.op_income_oku ? Math.max(4.5, Math.min(11.5, 4.0 + Math.log10(Math.max(10, p.op_income_oku)) * 1.9)) : 5.5;
     let color = "#94a3b8";
-    if (p.passes_all) color = "#0f5132";
-    else if (p.passes_valuation) color = "#d4af37";
+    if (p.is_undervalued) color = "#0f5132";
+    else if (p.is_notable) color = "#d4af37";
     else if (p.passes_op && p.passes_health) color = "#2563eb";
 
-    const showLabel = p.passes_all && labeledPassCount < (isNarrow ? 10 : 18);
+    const showLabel = p.is_undervalued && labeledPassCount < (isNarrow ? 10 : 18);
     if (showLabel) labeledPassCount += 1;
 
     dotsSvg += `
       <g class="scatter-pt" data-code="${escapeHtml(p.code)}" style="cursor:pointer">
-        <circle cx="${cx}" cy="${cy}" r="${rSize}" fill="${color}" fill-opacity="${p.passes_all ? 0.88 : 0.65}" stroke="#ffffff" stroke-width="1.2"/>
+        <circle cx="${cx}" cy="${cy}" r="${rSize}" fill="${color}" fill-opacity="${p.is_undervalued ? 0.88 : 0.65}" stroke="#ffffff" stroke-width="1.2"/>
         ${showLabel ? `<text x="${cx}" y="${cy - rSize - 3}" text-anchor="middle" font-size="10" font-weight="700" fill="#0f172a">${escapeHtml(p.name.slice(0, 6))}</text>` : ""}
       </g>
     `;
@@ -1774,9 +1912,9 @@ function renderScatterChart(container) {
     node.addEventListener("mouseenter", (e) => {
       tooltip.innerHTML = `
         <strong>${escapeHtml(item.short_code)} ${escapeHtml(item.name)}</strong><br/>
-        現在値: ${fmtYen(item.current_price)} → 理論値: ${fmtYen(item.intrinsic_price)}<br/>
+        現在値: ${fmtYen(item.current_price)} / 利益P*: ${item.yoichi_deficit ? "赤字(対象外)" : fmtYen(item.yoichi_intrinsic_price)} / 配当P*: ${fmtYen(item.dividend_intrinsic_price)}<br/>
         割安度: ${fmtPct(item.margin_of_safety, 1, true)} / 営業利益率: ${fmtPct(item.op_margin, 1)}<br/>
-        自己資本比率: ${fmtPct(item.equity_ratio, 1)} / 非減配: ${item.consecutive_non_cut_years}年<br/>
+        対国債配当SP: ${fmtPct(item.div_spread_jgb, 2, true)} / 標準偏差: ${fmtPct(item.annual_volatility, 1)}<br/>
         5年配当: ${escapeHtml(item.div_trend_5y_str || "—")}
       `;
       tooltip.classList.remove("hidden");
@@ -1792,8 +1930,11 @@ function renderValuationBarChart(container) {
   let source = state.results;
   if (el("excludeChinaRisk").checked) source = source.filter((r) => !r.china_risk);
   if (el("require5yNonCut").checked) source = source.filter((r) => r.no_cut_5y);
+  if (el("requireLowVol22").checked) source = source.filter((r) => r.annual_volatility === null || r.annual_volatility <= 0.22);
+  if (el("excludeHighPayout70").checked) source = source.filter((r) => !r.high_payout_risk);
+  if (el("excludeSmallCap100").checked) source = source.filter((r) => !r.small_cap_risk);
 
-  let items = source.filter((r) => r.passes_all && r.intrinsic_price && r.current_price);
+  let items = source.filter((r) => r.is_undervalued && r.intrinsic_price && r.current_price);
   if (!items.length) {
     items = source.filter((r) => r.intrinsic_price && r.current_price).slice(0, 10);
   } else {
@@ -1819,7 +1960,7 @@ function renderValuationBarChart(container) {
     const y = pad.top + idx * rowH;
     const up = (item.upside_pct || 0) * 100;
     const bw = Math.max(3, sx(up) - pad.left);
-    const barColor = item.passes_all ? "#0f5132" : "#2563eb";
+    const barColor = item.is_undervalued ? "#0f5132" : "#2563eb";
     const rightTxt = isNarrow
       ? `+${up.toFixed(0)}%`
       : `+${up.toFixed(1)}% (${fmtYen(item.current_price)} → ${fmtYen(item.intrinsic_price)})`;
@@ -1876,26 +2017,39 @@ function openDrawer(r) {
   const kabutanUrl = `https://kabutan.jp/stock/?code=${encodeURIComponent(r.short_code)}`;
   const yahooUrl = `https://finance.yahoo.co.jp/quote/${encodeURIComponent(r.short_code)}.T`;
 
-  let checksHtml = r.passes_all
-    ? `<div class="check-item check-ok">✓ ゴードン成長モデル・営業利益・財務健全性の全条件を満たしています。</div>`
-    : (r.fail_reasons || [])
-        .map((reason) => `<div class="check-item check-ng">✕ ${escapeHtml(reason)}</div>`)
-        .join("");
+  let checksHtml = r.is_undervalued
+    ? `<div class="check-item check-ok">✓ 現在のモデル（${state.valuationMode === "yoichi" ? "洋一モード・利益還元式" : "従来・配当モデル"}）で理論株価が現在株価を上回っています。</div>`
+    : `<div class="check-item check-ng">✕ 現在のモデルでは理論株価が現在株価以下です（別モデルとのギャップも下で比較できます）。</div>`;
 
+  if (r.yoichi_deficit) {
+    checksHtml += `<div class="check-item check-ng">⚠ 赤字（算出対象外）：EPSが0以下のため利益モデルの理論株価は算出対象外です。</div>`;
+  }
+  if (r.special_profit_low_roe_warn) {
+    checksHtml += `<div class="check-item check-warn">⚠ 特益・低ROE注意（${escapeHtml((r.special_profit_low_roe_reasons || []).join(" / "))}）：一時的特益や低収益による割安の罠にご注意ください。</div>`;
+  }
+  if (r.weak_vs_jgb_warn) {
+    checksHtml += `<div class="check-item check-warn">⚠ 国債対比で妙味薄い注意：対10年国債 配当スプレッド（${fmtPct(r.div_spread_jgb, 2, true)}）が +1.5% 未満です。</div>`;
+  }
   if (r.low_volatility) {
-    checksHtml += `<div class="check-item check-ok">★ 低ボラ安定（標準偏差(年率) ${fmtPct(r.annual_volatility, 1)} ≦ 18%）：値動きが落ち着いた安定銘柄です。</div>`;
+    checksHtml += `<div class="check-item check-ok">★ 低ボラ安定（個別株年率標準偏差 ${fmtPct(r.annual_volatility, 1)} ≦ 18%）：直近1年の値動きが安定しています。</div>`;
   }
   if (r.high_volatility) {
-    checksHtml += `<div class="check-item check-warn">⚠ 値動き荒い注意（標準偏差(年率) ${fmtPct(r.annual_volatility, 1)} ＞ 25%）：株価変動が大きいためポジションサイズにご注意ください。</div>`;
+    checksHtml += `<div class="check-item check-warn">⚠ 値動き荒い注意（個別株年率標準偏差 ${fmtPct(r.annual_volatility, 1)} ＞ 25%）：株価変動が大きめです。</div>`;
   }
   if (r.high_payout_risk) {
-    checksHtml += `<div class="check-item check-warn">⚠ 高配当性向注意（配当性向 ${fmtPct(r.payout_ratio, 1)} ≧ 70%）：業績悪化時の減配リスクに注意してください。</div>`;
+    checksHtml += `<div class="check-item check-warn">⚠ 高配当性向注意（配当性向 ${fmtPct(r.payout_ratio, 1)} ≧ 70%）：減配リスクに注意してください。</div>`;
+  }
+  if (r.low_equity_risk) {
+    checksHtml += `<div class="check-item check-warn">⚠ 低自己資本比率注意（${fmtPct(r.equity_ratio, 1)} ＜ 35%）：財務レバレッジに注意してください。</div>`;
+  }
+  if (r.small_cap_risk) {
+    checksHtml += `<div class="check-item check-warn">⚠ 超小型株注意（時価総額 ${fmtOku(r.market_cap_oku)} ＜ 100億円）：流動性リスクに注意してください。</div>`;
   }
   if (r.china_risk) {
-    checksHtml += `<div class="check-item check-warn">⚠ 外需・中国注意（${escapeHtml(r.china_risk_reason || "外需業種")}）：中国景気・輸出規制の影響を確認してください。</div>`;
+    checksHtml += `<div class="check-item check-warn">⚠ 外需・中国関連注意（${escapeHtml(r.china_risk_reason || "外需業種")}）：中国景気・輸出規制の影響を確認してください。</div>`;
   }
   if (r.single_year_div_spike) {
-    checksHtml += `<div class="check-item check-warn">⚠ 単年急増注意（直近配当 ${fmtPct(r.single_year_div_spike_pct, 0, true)}）：特別・記念配当による過大評価を防ぐため、理論株価の基準配当をトレンド補正しています。</div>`;
+    checksHtml += `<div class="check-item check-warn">⚠ 単年急増注意（直近配当 ${fmtPct(r.single_year_div_spike_pct, 0, true)}）：配当モデルでは基準配当をトレンド補正済みです。</div>`;
   }
 
   let sensHtml = `<p class="help-text">理論株価が算出できないため感応度表を表示できません。</p>`;
@@ -1927,6 +2081,9 @@ function openDrawer(r) {
     `;
   }
 
+  const yPriceDetail = r.yoichi_deficit ? "赤字(対象外)" : fmtYen(r.yoichi_intrinsic_price);
+  const yPerDetail = r.yoichi_theoretical_per ? `理論PER ${r.yoichi_theoretical_per.toFixed(1)}倍` : "—";
+
   el("drawerBody").innerHTML = `
     <div class="detail-grid">
       <div class="detail-stat">
@@ -1934,17 +2091,31 @@ function openDrawer(r) {
         <div class="detail-stat-val">${fmtYen(r.current_price)}</div>
       </div>
       <div class="detail-stat">
-        <div class="detail-stat-label">理論株価 P*</div>
-        <div class="detail-stat-val">${fmtYen(r.intrinsic_price)}</div>
+        <div class="detail-stat-label">🎓 利益モデル P*（${yPerDetail}）</div>
+        <div class="detail-stat-val ${r.yoichi_margin_of_safety !== null ? (r.yoichi_margin_of_safety > 0 ? "val-pos" : "val-neg") : ""}">${yPriceDetail}</div>
       </div>
       <div class="detail-stat">
-        <div class="detail-stat-label">理論乖離（割安度）</div>
-        <div class="detail-stat-val ${mosCls}">${fmtPct(r.margin_of_safety, 1, true)}</div>
+        <div class="detail-stat-label">💰 配当モデル P*</div>
+        <div class="detail-stat-val ${r.dividend_margin_of_safety !== null ? (r.dividend_margin_of_safety > 0 ? "val-pos" : "val-neg") : ""}">${fmtYen(r.dividend_intrinsic_price)}</div>
       </div>
     </div>
 
     <div class="detail-section">
-      <h3>スクリーニング判定・外部サイト1タップ連携</h3>
+      <h3>対国債・対預金スプレッド比較（『NISAの嘘』基準）</h3>
+      <div class="calc-breakdown">
+        <div class="calc-line"><span>配当利回り − 10年国債利回り（対国債配当スプレッド）</span><strong class="${r.div_spread_jgb !== null ? (r.div_spread_jgb >= 0.015 ? "val-pos" : "val-warn") : ""}">${fmtPct(r.div_spread_jgb, 2, true)}（配当 ${fmtPct(r.dividend_yield, 2)} − 国債 ${fmtPct(r.jgb_10y_yield, 2)}）</strong></div>
+        <div class="calc-line"><span>益利回り（EPS÷株価） − 10年国債利回り</span><strong class="${r.earnings_spread_jgb !== null ? (r.earnings_spread_jgb > 0 ? "val-pos" : "val-neg") : ""}">${fmtPct(r.earnings_spread_jgb, 2, true)}（益利回り ${fmtPct(r.earnings_yield, 2)}）</strong></div>
+        <div class="calc-line"><span>配当利回り − 定期預金金利（対預金スプレッド）</span><strong>${fmtPct(r.div_spread_deposit, 2, true)}（預金 ${fmtPct(r.deposit_rate, 2)}）</strong></div>
+      </div>
+      <details class="ref-details">
+        <summary>参考データ（1990年以降の10年保有比較・試算注記）</summary>
+        <p class="help-text">1990年以降の10年保有参考：株式 2.0%（標準偏差6.6%）／国債 1.7%（標準偏差1.8%）／預金 0.9%（標準偏差1.7%）</p>
+        <p class="help-text">※動画内の厳密な金利・成長率の原数値は非公開のため、利益還元式に保有期間別平均収益率を組み合わせた試算値です。</p>
+      </details>
+    </div>
+
+    <div class="detail-section">
+      <h3>判定バッジ・外部サイト1タップ連携</h3>
       <div class="check-list">${checksHtml}</div>
       <div class="ext-links-grid">
         <a class="ext-site-btn" href="${kabutanUrl}" target="_blank" rel="noopener noreferrer">📊 株探（かぶたん）で決算を見る ↗</a>
@@ -1954,17 +2125,15 @@ function openDrawer(r) {
     </div>
 
     <div class="detail-section">
-      <h3>値動きの安定性（標準偏差）・配当履歴・理論株価内訳</h3>
+      <h3>両モデル計算内訳・ボラティリティ（個別株日次尺度）</h3>
       <div class="calc-breakdown">
-        <div class="calc-line"><span>標準偏差（年率ボラティリティ）</span><strong class="${volCls}">${fmtPct(r.annual_volatility, 1)}${r.low_volatility ? "（低ボラ安定）" : r.high_volatility ? "（値動き荒い注意）" : ""}</strong></div>
-        <div class="calc-line"><span>時価総額</span><strong>${fmtOku(r.market_cap_oku)}</strong></div>
-        <div class="calc-line"><span>非減配年数（最大10年）</span><strong>${r.consecutive_non_cut_years}年連続（取得履歴 ${r.div_history_years || 0}年分）</strong></div>
+        <div class="calc-line"><span>🎓 洋一モード（${r.holding_period || 10}年保有: r=${fmtPct(r.yoichi_r, 1)} / g=${fmtPct(r.yoichi_g_used, 2)}）</span><strong>EPS ${fmtYen(r.eps_used)}（${escapeHtml(r.eps_source || "-")}）÷ ${fmtPct(r.yoichi_denom, 2)} = ${yPriceDetail}</strong></div>
+        <div class="calc-line"><span>複数年平均EPS（特益チェック用）</span><strong>${fmtYen(r.avg_eps)}（予想PER ${r.per ?? "—"}倍 / ROE ${fmtPct(r.roe, 1)}）</strong></div>
+        <div class="calc-line"><span>💰 配当モデル（r=${fmtPct(r.discount_rate, 2)} / g=${fmtPct(r.g_used, 2)}）</span><strong>${fmtYen(r.dividend_intrinsic_price)}（割安度 ${fmtPct(r.dividend_margin_of_safety, 1, true)}）</strong></div>
+        <div class="calc-line"><span>個別株の年率標準偏差（日次リターン×√245）</span><strong class="${volCls}">${fmtPct(r.annual_volatility, 1)}${r.low_volatility ? "（低ボラ安定）" : r.high_volatility ? "（値動き荒い注意）" : ""}</strong></div>
+        <div class="calc-line"><span>時価総額 / 非減配年数（最大10年）</span><strong>${fmtOku(r.market_cap_oku)} / ${r.consecutive_non_cut_years}年連続</strong></div>
         <div class="calc-line"><span>過去5年間の年間配当推移</span><strong class="div-trend-str">${escapeHtml(r.div_trend_5y_str || "—")}</strong></div>
-        <div class="calc-line"><span>年間配当 D<sub>0</sub>（${escapeHtml(r.d0_source)}）</span><strong>${fmtYen(r.d0)}${r.d0_stabilized ? ` → 理論計算用 ${fmtYen(r.d0_effective)}（単年急増補正）` : ""}</strong></div>
-        <div class="calc-line"><span>過去トレンド配当成長率 g（${r.cagr_start_year || "-"}〜${r.cagr_end_year || "-"}年ならし）</span><strong>${fmtPct(r.g_raw, 2)}</strong></div>
-        <div class="calc-line"><span>適用配当成長率 g</span><strong>${fmtPct(r.g_used, 2)} ${r.g_cap_reason ? `(${escapeHtml(r.g_cap_reason)})` : ""}</strong></div>
-        <div class="calc-line"><span>要求収益率 r / 市場織込 g</span><strong>r=${fmtPct(r.discount_rate, 2)} / 逆算g=${fmtPct(r.implied_g, 2)}</strong></div>
-        <div class="calc-line"><span>配当利回り / 上昇余地</span><strong>利回り ${fmtPct(r.dividend_yield, 2)} / 上昇余地 ${fmtPct(r.upside_pct, 1, true)}</strong></div>
+        <div class="calc-line"><span>年間配当 D<sub>0</sub>（${escapeHtml(r.d0_source)}）</span><strong>${fmtYen(r.d0)}${r.d0_stabilized ? ` → 配当モデル計算用 ${fmtYen(r.d0_effective)}（単年急増補正）` : ""}</strong></div>
         <div class="calc-line"><span>参考バリュエーション</span><strong>PER ${r.per ?? "—"}倍 / PBR ${r.pbr ?? "—"}倍 / ROE ${fmtPct(r.roe, 1)}</strong></div>
       </div>
     </div>

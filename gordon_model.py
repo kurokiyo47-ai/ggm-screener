@@ -65,11 +65,49 @@ def detect_china_risk(code: str, sector: str) -> Tuple[bool, Optional[str]]:
     return False, None
 
 
+# Yoichi Mode Holding Period Presets (based on 70-year market return/std references)
+YOICHI_HOLDING_PRESETS: Dict[int, Dict[str, Any]] = {
+    5: {
+        "years": 5,
+        "label": "5年（ハイリスク・ハイリターン）",
+        "r": 0.080,
+        "g_cap": 0.020,
+        "ref_std_70y": 0.113,
+        "max_per": round(1.0 / (0.080 - 0.020), 1),  # 16.7x
+    },
+    10: {
+        "years": 10,
+        "label": "10年（標準）",
+        "r": 0.072,
+        "g_cap": 0.020,
+        "ref_std_70y": 0.082,
+        "max_per": round(1.0 / (0.072 - 0.020), 1),  # 19.2x
+    },
+    20: {
+        "years": 20,
+        "label": "20年（ローリスク・ローリターン）",
+        "r": 0.063,
+        "g_cap": 0.018,
+        "ref_std_70y": 0.063,
+        "max_per": round(1.0 / (0.063 - 0.018), 1),  # 22.2x
+    },
+}
+
+
 @dataclass
 class ScreeningParams:
-    """User-configurable parameters for Gordon Growth + Operating Profit + Financial Health screening."""
+    """User-configurable parameters for Yoichi Mode (Earnings Model) + Dividend Model (GGM) + Financial Badges."""
 
-    # Gordon Growth Model (DDM) — evaluates 3%+ dividend-growth blue chips as well as high-yield stocks
+    # Valuation Mode: "yoichi" (default) | "dividend"
+    valuation_mode: str = "yoichi"
+    holding_period: int = 10  # 5 | 10 | 20 years
+    yoichi_r: float = 0.072  # Required return for Yoichi earnings model (10Y default: 7.2%)
+    yoichi_g_cap: float = 0.020  # Growth cap for Yoichi earnings model (10Y default: 2.0%)
+    yoichi_min_spread: float = 0.035  # Hard lower-bound guard on (r - g) >= 3.5%
+    jgb_10y_yield: float = 0.0266  # 10Y JGB benchmark yield (default 2.66%)
+    deposit_rate: float = 0.003  # Time deposit reference rate (default 0.30%)
+
+    # Traditional Dividend Model (GGM) — preserved alongside Yoichi Mode
     discount_rate: float = 0.052  # r = 5.2%
     g_cap: float = 0.02  # Base upper cap for historical dividend trend g = 2.0%
     g_cap_bonus: float = 0.028  # Bonus upper cap = 2.8% for 5Y+ non-cut or upward dividend-growth stocks
@@ -79,28 +117,28 @@ class ScreeningParams:
     exclude_dividend_cut: bool = False  # Exclude stocks with negative latest YoY dividend change
     clamp_negative_g_zero: bool = False  # Optional: floor negative g at 0% instead of using negative g
 
-    # Operating Profit Quality
+    # Operating Profit Quality (used for traditional mode & scoring/badges)
     min_operating_margin: float = 0.07  # Minimum operating margin = 7.0%
     min_operating_income_oku: float = 100.0  # Minimum latest operating income in 億円 (100M JPY)
     min_profitable_years: int = 3  # Minimum consecutive profitable fiscal years
     require_op_growth: bool = False  # Require positive latest YoY operating income growth
     include_financials: bool = True  # Include banks/insurers (using pretax income fallback)
 
-    # Financial Health & Cash Flow (Equity Ratio >= 35% + Positive Operating CF focus)
-    min_equity_ratio: float = 0.35  # Minimum equity ratio (自己資本比率, default 35.0% for global M&A blue chips)
-    exempt_financials_equity: bool = False  # Optional: exempt banks/insurers from equity ratio rule
-    enable_payout_limit: bool = True  # Enforce upper cap on payout ratio
-    max_payout_ratio: float = 0.65  # Maximum payout ratio (配当性向, default 65%)
-    require_positive_ocf: bool = True  # Require latest Operating Cash Flow > 0
-    min_positive_ocf_years: int = 3  # Minimum consecutive positive Operating CF years
-    require_ocf_ge_op: bool = False  # Optional: require Operating CF >= Operating Income
+    # Financial Health & Cash Flow
+    min_equity_ratio: float = 0.35  # Reference equity ratio = 35.0%
+    exempt_financials_equity: bool = False
+    enable_payout_limit: bool = True
+    max_payout_ratio: float = 0.65
+    require_positive_ocf: bool = True
+    min_positive_ocf_years: int = 3
+    require_ocf_ge_op: bool = False
 
-    # Top-Bar Filters: High-Payout & Micro-Cap ON by default; 5Y Non-Cut, Low-Vol 22%, China Risk OFF by default
+    # Top-Bar Filters — ALL OFF by default so candidates like 2502 & 5857 are never silently dropped
     exclude_china_risk: bool = False  # 内需中心のみ表示（初期OFF）
     require_5y_non_cut: bool = False  # 過去5年減配なしのみ表示（初期OFF）
-    exclude_high_payout_70: bool = True  # 減配リスク除外（配当性向70%以上を除外、初期ON）
-    exclude_small_cap_100: bool = True  # 超小型株除外（時価総額100億円未満を除外、初期ON）
-    require_low_volatility_22: bool = False  # 値動き安定のみ（標準偏差22%以下、初期OFF）
+    exclude_high_payout_70: bool = False  # 配当性向70%以上を除外（初期OFF・バッジ表示）
+    exclude_small_cap_100: bool = False  # 時価総額100億円未満を除外（初期OFF・バッジ表示）
+    require_low_volatility_22: bool = False  # 年率標準偏差22%以下のみ（初期OFF・バッジ表示）
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ScreeningParams":
@@ -126,7 +164,23 @@ class ScreeningParams:
                 return val.lower() in ("true", "1", "yes", "on")
             return bool(val) if val is not None else default
 
+        mode = str(data.get("valuation_mode") or "yoichi").strip().lower()
+        if mode not in ("yoichi", "dividend"):
+            mode = "yoichi"
+
+        hp = _i("holding_period", 10)
+        if hp not in YOICHI_HOLDING_PRESETS:
+            hp = 10
+        hp_preset = YOICHI_HOLDING_PRESETS[hp]
+
         return cls(
+            valuation_mode=mode,
+            holding_period=hp,
+            yoichi_r=max(0.035, min(0.25, _f("yoichi_r", hp_preset["r"]))),
+            yoichi_g_cap=max(0.0, min(0.10, _f("yoichi_g_cap", hp_preset["g_cap"]))),
+            yoichi_min_spread=max(0.035, min(0.10, _f("yoichi_min_spread", 0.035))),
+            jgb_10y_yield=max(0.0, min(0.15, _f("jgb_10y_yield", 0.0266))),
+            deposit_rate=max(0.0, min(0.10, _f("deposit_rate", 0.003))),
             discount_rate=max(0.01, min(0.30, _f("discount_rate", 0.052))),
             g_cap=max(0.0, min(0.15, _f("g_cap", 0.02))),
             g_cap_bonus=max(0.0, min(0.15, _f("g_cap_bonus", 0.028))),
@@ -149,8 +203,8 @@ class ScreeningParams:
             require_ocf_ge_op=_b("require_ocf_ge_op", False),
             exclude_china_risk=_b("exclude_china_risk", False),
             require_5y_non_cut=_b("require_5y_non_cut", False),
-            exclude_high_payout_70=_b("exclude_high_payout_70", True),
-            exclude_small_cap_100=_b("exclude_small_cap_100", True),
+            exclude_high_payout_70=_b("exclude_high_payout_70", False),
+            exclude_small_cap_100=_b("exclude_small_cap_100", False),
             require_low_volatility_22=_b("require_low_volatility_22", False),
         )
 
@@ -629,10 +683,12 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
                 g_growth_bonus_applied = True
                 g_cap_reason = f"連続増配ボーナス枠({effective_g_cap * 100:.1f}%)内"
 
-    # Gordon Growth Model valuation using stabilized D0 and smoothed 5Y trend g
-    intrinsic_price: Optional[float] = None
-    margin_of_safety: Optional[float] = None
-    upside_pct: Optional[float] = None
+    # =====================================================================
+    # 1) Traditional Dividend Model (GGM): D0 * (1 + g) / (r - g)
+    # =====================================================================
+    dividend_intrinsic_price: Optional[float] = None
+    dividend_margin_of_safety: Optional[float] = None
+    dividend_upside_pct: Optional[float] = None
     dividend_yield: Optional[float] = None
     implied_g: Optional[float] = None
 
@@ -642,10 +698,127 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
         implied_g = (params.discount_rate * price - d0_for_ggm) / (price + d0_for_ggm)
 
     if d0_for_ggm and d0_for_ggm > 0 and g_used is not None and (params.discount_rate - g_used) >= params.min_spread:
-        intrinsic_price = d0_for_ggm * (1.0 + g_used) / (params.discount_rate - g_used)
-        if price and intrinsic_price > 0:
-            margin_of_safety = (intrinsic_price - price) / intrinsic_price
-            upside_pct = (intrinsic_price - price) / price
+        dividend_intrinsic_price = d0_for_ggm * (1.0 + g_used) / (params.discount_rate - g_used)
+        if price and dividend_intrinsic_price > 0:
+            dividend_margin_of_safety = (dividend_intrinsic_price - price) / dividend_intrinsic_price
+            dividend_upside_pct = (dividend_intrinsic_price - price) / price
+
+    # =====================================================================
+    # 2) Yoichi Mode Earnings Model (動画953回): EPS / (r - g) & 理論PER = 1 / (r - g)
+    # =====================================================================
+    def _clean_num(val: Any) -> Optional[float]:
+        if val is None:
+            return None
+        try:
+            f = float(val)
+            return None if (math.isnan(f) or math.isinf(f)) else f
+        except (TypeError, ValueError):
+            return None
+
+    forward_eps = _clean_num(stock.get("forward_eps"))
+    trailing_eps = _clean_num(stock.get("trailing_eps"))
+    avg_eps = _clean_num(stock.get("avg_eps"))
+    legacy_eps = _clean_num(stock.get("eps"))
+    if trailing_eps is None and legacy_eps is not None:
+        trailing_eps = legacy_eps
+
+    # Fallback EPS from price / per if neither forwardEps nor trailingEps was present in legacy cache
+    raw_per = _clean_num(stock.get("per"))
+    derived_eps: Optional[float] = None
+    if price and raw_per and raw_per > 0:
+        derived_eps = price / raw_per
+
+    eps_used: Optional[float] = None
+    eps_source = "EPSなし"
+    yoichi_deficit = False
+
+    if forward_eps is not None:
+        if forward_eps > 0:
+            eps_used = forward_eps
+            eps_source = "予想EPS"
+        else:
+            yoichi_deficit = True
+            eps_source = "予想EPS赤字"
+    elif trailing_eps is not None:
+        if trailing_eps > 0:
+            eps_used = trailing_eps
+            eps_source = "実績EPS"
+        else:
+            yoichi_deficit = True
+            eps_source = "実績EPS赤字"
+    elif avg_eps is not None:
+        if avg_eps > 0:
+            eps_used = avg_eps
+            eps_source = "複数年平均EPS"
+        else:
+            yoichi_deficit = True
+            eps_source = "平均EPS赤字"
+    elif derived_eps is not None and derived_eps > 0:
+        eps_used = derived_eps
+        eps_source = "PER逆算EPS"
+
+    # Growth rate g for Yoichi earnings model (bounded cleanly by yoichi_g_cap and floored at 0%)
+    if g_raw is not None:
+        yoichi_g_used = max(0.0, min(params.yoichi_g_cap, g_raw))
+    else:
+        yoichi_g_used = 0.0
+
+    # Strict lower-bound guard: denominator (r - g) MUST NOT fall below 3.5% (0.035)
+    yoichi_denom = max(params.yoichi_min_spread, params.yoichi_r - yoichi_g_used)
+    yoichi_theoretical_per: Optional[float] = round(1.0 / yoichi_denom, 2) if yoichi_denom > 0 else None
+    yoichi_intrinsic_price: Optional[float] = None
+    yoichi_margin_of_safety: Optional[float] = None
+    yoichi_upside_pct: Optional[float] = None
+    earnings_yield: Optional[float] = None
+
+    if eps_used is not None and eps_used > 0 and not yoichi_deficit and yoichi_denom > 0:
+        yoichi_intrinsic_price = eps_used / yoichi_denom
+        if price and price > 0:
+            earnings_yield = eps_used / price
+            if yoichi_intrinsic_price > 0:
+                yoichi_margin_of_safety = (yoichi_intrinsic_price - price) / yoichi_intrinsic_price
+                yoichi_upside_pct = (yoichi_intrinsic_price - price) / price
+
+    # Special profit / Low ROE warning (extremely low PER < 6x, EPS > 2.2x multi-year avg, or ROE < 8%)
+    roe_val = _clean_num(stock.get("roe"))
+    fwd_pe_val = _clean_num(stock.get("forward_pe")) or raw_per
+    special_profit_low_roe_warn = False
+    special_profit_low_roe_reasons: List[str] = []
+    if fwd_pe_val is not None and 0 < fwd_pe_val < 6.0:
+        special_profit_low_roe_warn = True
+        special_profit_low_roe_reasons.append(f"極低PER({fwd_pe_val:.1f}倍)")
+    if eps_used and avg_eps and avg_eps > 0 and eps_used > avg_eps * 2.2:
+        special_profit_low_roe_warn = True
+        special_profit_low_roe_reasons.append("一時的特益疑い(EPS急増)")
+    if roe_val is not None and roe_val < 0.08:
+        special_profit_low_roe_warn = True
+        special_profit_low_roe_reasons.append(f"低ROE({roe_val * 100:.1f}%)")
+
+    # =====================================================================
+    # 3) JGB (10Y) & Time Deposit Spread Comparison (動画『NISAの嘘』)
+    # =====================================================================
+    div_spread_jgb: Optional[float] = (
+        dividend_yield - params.jgb_10y_yield if dividend_yield is not None else None
+    )
+    earnings_spread_jgb: Optional[float] = (
+        earnings_yield - params.jgb_10y_yield if earnings_yield is not None else None
+    )
+    div_spread_deposit: Optional[float] = (
+        dividend_yield - params.deposit_rate if dividend_yield is not None else None
+    )
+    weak_vs_jgb_warn = bool(div_spread_jgb is not None and div_spread_jgb < 0.015)
+
+    # Select active primary valuation outputs based on valuation_mode ("yoichi" vs "dividend")
+    if params.valuation_mode == "yoichi":
+        intrinsic_price = yoichi_intrinsic_price
+        margin_of_safety = yoichi_margin_of_safety
+        upside_pct = yoichi_upside_pct
+    else:
+        intrinsic_price = dividend_intrinsic_price
+        margin_of_safety = dividend_margin_of_safety
+        upside_pct = dividend_upside_pct
+
+    is_undervalued = bool(price is not None and intrinsic_price is not None and intrinsic_price > price)
 
     # Operating profit metrics
     fin_history = stock.get("financial_history") or []
@@ -699,6 +872,9 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
     high_volatility = bool(annual_volatility is not None and annual_volatility > 0.25)
     high_payout_risk = bool(payout_ratio is not None and payout_ratio >= 0.70)
     small_cap_risk = bool(market_cap_oku is not None and market_cap_oku < 100.0)
+    low_equity_risk = bool(equity_ratio is not None and equity_ratio < 0.35)
+    had_cut_5y = bool(div_metrics["div_history_years"] >= 2 and not div_metrics["no_cut_5y"] and (div_metrics["dividend_cut"] or div_metrics["consecutive_non_cut_years"] < min(5, div_metrics["div_history_years"])))
+    ocf_positive = bool(cf_metrics["latest_ocf_oku"] is not None and cf_metrics["latest_ocf_oku"] > 0)
 
     # Screening checks with explicit fail reasons
     valuation_fails: List[str] = []
@@ -711,19 +887,31 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
     if params.exclude_china_risk and china_risk:
         other_fails.append(f"中国関連除外({china_risk_reason})")
 
-    # 1) Valuation (GGM) & Dividend stability
+    # 1) Valuation Check (mode-aware: Yoichi earnings model vs Dividend GGM)
     if price is None:
         valuation_fails.append("株価データなし")
-    if d0_raw is None or d0_raw <= 0:
-        valuation_fails.append("無配または配当データなし")
-    if g_used is None:
-        valuation_fails.append("過去配当実績不足でg算出不可")
-    elif intrinsic_price is None:
-        valuation_fails.append("r <= g のため理論株価算出不可")
-    elif margin_of_safety is None or margin_of_safety < params.min_margin_of_safety:
-        req = params.min_margin_of_safety * 100
-        cur = margin_of_safety * 100 if margin_of_safety is not None else -999
-        valuation_fails.append(f"割安度不足({cur:.1f}% < {req:.0f}%)")
+    if params.valuation_mode == "yoichi":
+        if yoichi_deficit:
+            valuation_fails.append("赤字（算出対象外）")
+        elif eps_used is None or eps_used <= 0:
+            valuation_fails.append("EPSデータなし")
+        elif intrinsic_price is None:
+            valuation_fails.append("理論株価算出不可")
+        elif margin_of_safety is None or margin_of_safety < params.min_margin_of_safety:
+            req = params.min_margin_of_safety * 100
+            cur = margin_of_safety * 100 if margin_of_safety is not None else -999
+            valuation_fails.append(f"割安度不足({cur:.1f}% < {req:.0f}%)")
+    else:
+        if d0_raw is None or d0_raw <= 0:
+            valuation_fails.append("無配または配当データなし")
+        if g_used is None:
+            valuation_fails.append("過去配当実績不足でg算出不可")
+        elif intrinsic_price is None:
+            valuation_fails.append("r <= g のため理論株価算出不可")
+        elif margin_of_safety is None or margin_of_safety < params.min_margin_of_safety:
+            req = params.min_margin_of_safety * 100
+            cur = margin_of_safety * 100 if margin_of_safety is not None else -999
+            valuation_fails.append(f"割安度不足({cur:.1f}% < {req:.0f}%)")
 
     if params.exclude_dividend_cut and div_metrics["dividend_cut"]:
         valuation_fails.append("直近減配あり")
@@ -849,13 +1037,13 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
         min_spread=params.min_spread,
     )
 
-    # Notable / Near-Pass ("準合格・注目株"): passing OR high composite score with solid fundamentals
+    # Notable / Near-Pass ("注目株・総合スコア上位"): high score OR undervalued solid company
     is_notable = bool(
         passes_all
         or (
             score >= 52.0
+            and not yoichi_deficit
             and len(other_fails) == 0
-            and (d0_raw is not None and d0_raw > 0)
             and (op_oku is not None and op_oku > 0)
         )
     )
@@ -874,14 +1062,50 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
         "market_cap_oku": round(market_cap_oku, 0) if market_cap_oku is not None else None,
         "small_cap_risk": small_cap_risk,
         "high_payout_risk": high_payout_risk,
+        "low_equity_risk": low_equity_risk,
+        "had_cut_5y": had_cut_5y,
+        "ocf_positive": ocf_positive,
         "annual_volatility": annual_volatility,
         "volatility_days": int(stock.get("volatility_days") or 0),
         "low_volatility": low_volatility,
         "high_volatility": high_volatility,
         "per": round(float(stock["per"]), 2) if stock.get("per") else None,
         "pbr": round(float(stock["pbr"]), 2) if stock.get("pbr") else None,
-        "roe": round(float(stock["roe"]), 4) if stock.get("roe") is not None else None,
-        "eps": round(float(eps), 2) if eps is not None else None,
+        "roe": round(roe_val, 4) if roe_val is not None else None,
+        "eps": round(eps_used, 2) if eps_used is not None else (round(float(eps), 2) if eps is not None else None),
+        "eps_used": round(eps_used, 2) if eps_used is not None else None,
+        "eps_source": eps_source,
+        "forward_eps": round(forward_eps, 2) if forward_eps is not None else None,
+        "trailing_eps": round(trailing_eps, 2) if trailing_eps is not None else None,
+        "avg_eps": round(avg_eps, 2) if avg_eps is not None else None,
+        # Active valuation mode outputs
+        "valuation_mode": params.valuation_mode,
+        "holding_period": params.holding_period,
+        "is_undervalued": is_undervalued,
+        # Yoichi Mode (Earnings Model: EPS / (r - g))
+        "yoichi_r": params.yoichi_r,
+        "yoichi_g_cap": params.yoichi_g_cap,
+        "yoichi_g_used": round(yoichi_g_used, 4),
+        "yoichi_denom": round(yoichi_denom, 4),
+        "yoichi_theoretical_per": yoichi_theoretical_per,
+        "yoichi_intrinsic_price": round(yoichi_intrinsic_price, 1) if yoichi_intrinsic_price is not None else None,
+        "yoichi_margin_of_safety": round(yoichi_margin_of_safety, 4) if yoichi_margin_of_safety is not None else None,
+        "yoichi_upside_pct": round(yoichi_upside_pct, 4) if yoichi_upside_pct is not None else None,
+        "yoichi_deficit": yoichi_deficit,
+        "earnings_yield": round(earnings_yield, 4) if earnings_yield is not None else None,
+        "special_profit_low_roe_warn": special_profit_low_roe_warn,
+        "special_profit_low_roe_reasons": special_profit_low_roe_reasons,
+        # JGB & Deposit Spreads
+        "jgb_10y_yield": params.jgb_10y_yield,
+        "deposit_rate": params.deposit_rate,
+        "div_spread_jgb": round(div_spread_jgb, 4) if div_spread_jgb is not None else None,
+        "earnings_spread_jgb": round(earnings_spread_jgb, 4) if earnings_spread_jgb is not None else None,
+        "div_spread_deposit": round(div_spread_deposit, 4) if div_spread_deposit is not None else None,
+        "weak_vs_jgb_warn": weak_vs_jgb_warn,
+        # Traditional Dividend Model (GGM) always preserved side-by-side
+        "dividend_intrinsic_price": round(dividend_intrinsic_price, 1) if dividend_intrinsic_price is not None else None,
+        "dividend_margin_of_safety": round(dividend_margin_of_safety, 4) if dividend_margin_of_safety is not None else None,
+        "dividend_upside_pct": round(dividend_upside_pct, 4) if dividend_upside_pct is not None else None,
         # Gordon Growth & Dividend stability outputs
         "d0": round(d0_raw, 2) if d0_raw is not None else None,
         "d0_effective": round(d0_for_ggm, 2) if d0_for_ggm is not None else None,
@@ -978,11 +1202,12 @@ def screen_stocks(
                 vol_adj = 0.04
             elif vol > 0.25:
                 vol_adj = -0.05
-        return (1 if x["passes_all"] else 0, round(mos + vol_adj, 4), x["score"])
+        return (1 if x["is_undervalued"] else 0, round(mos + vol_adj, 4), x["score"])
 
     evaluated.sort(key=_stability_adjusted_rank, reverse=True)
 
     passed = [x for x in evaluated if x["passes_all"]]
+    undervalued = [x for x in evaluated if x["is_undervalued"]]
     notable = [x for x in evaluated if x["is_notable"]]
     val_only = [x for x in evaluated if x["passes_valuation"] and not x["passes_all"]]
     op_only = [x for x in evaluated if x["passes_op"] and x["passes_health"] and not x["passes_valuation"]]
@@ -991,10 +1216,11 @@ def screen_stocks(
         vals = [x[key] for x in items if x.get(key) is not None]
         return round(sum(vals) / len(vals), 4) if vals else None
 
-    target_for_avg = passed if passed else (notable if notable else evaluated)
+    target_for_avg = undervalued if undervalued else (notable if notable else evaluated)
     summary = {
         "total_count": len(evaluated),
         "passed_count": len(passed),
+        "undervalued_count": len(undervalued),
         "notable_count": len(notable),
         "valuation_only_count": len(val_only),
         "op_only_count": len(op_only),

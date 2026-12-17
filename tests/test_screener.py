@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import math
+import re
 import sys
 import tempfile
 import time
@@ -19,6 +21,7 @@ from app import make_app
 from cache_db import SQLiteCache
 from jpx_master import liquidity_priority_key, parse_jpx_excel_bytes
 from gordon_model import (
+    YOICHI_HOLDING_PRESETS,
     ScreeningParams,
     compute_annual_dividends_from_events,
     evaluate_stock,
@@ -36,6 +39,13 @@ def _healthy_stock(**overrides):
         "current_price": 1200.0,
         "dividend_rate": 100.0,
         "payout_ratio": 0.40,
+        "eps": 120.0,
+        "forward_eps": 125.0,
+        "trailing_eps": 120.0,
+        "avg_eps": 115.0,
+        "roe": 0.125,
+        "forward_pe": 9.6,
+        "trailing_pe": 10.0,
         "market_cap": 5000e8,
         "annual_volatility": 0.165,
         "volatility_days": 244,
@@ -89,13 +99,14 @@ class TestGordonModelLogic(unittest.TestCase):
 
     def test_dividend_cagr_cap_and_full_pass(self) -> None:
         stock = _healthy_stock()
-        params = ScreeningParams()
+        params = ScreeningParams(valuation_mode="dividend")
         res = evaluate_stock(stock, params)
         self.assertTrue(res["g_capped"])
         # 5-year consecutive non-cut qualifies for the 2.8% dividend-growth bonus cap
         self.assertTrue(res["g_growth_bonus_applied"])
         self.assertAlmostEqual(res["g_used"], 0.028, places=4)
         expected_p = 100.0 * 1.028 / (0.052 - 0.028)
+        self.assertAlmostEqual(res["dividend_intrinsic_price"], expected_p, places=0)
         self.assertAlmostEqual(res["intrinsic_price"], expected_p, places=0)
         self.assertAlmostEqual(res["implied_g"], (0.052 * 1200.0 - 100.0) / 1300.0, places=4)
         self.assertAlmostEqual(res["equity_ratio"], 1250.0 / 2100.0, places=4)
@@ -109,6 +120,7 @@ class TestGordonModelLogic(unittest.TestCase):
         self.assertTrue(res["passes_op"])
         self.assertTrue(res["passes_health"])
         self.assertTrue(res["passes_all"])
+        self.assertTrue(res["is_undervalued"])
 
     def test_asahi_style_3pct_dividend_growth_and_35pct_equity(self) -> None:
         # 3.0% yield (48 JPY on 1600 JPY price), 5Y non-cut dividend growth, 36% equity ratio (M&A blue chip)
@@ -118,6 +130,7 @@ class TestGordonModelLogic(unittest.TestCase):
             sector="食料品",
             current_price=1600.0,
             dividend_rate=48.0,
+            forward_eps=130.0,
             annual_dividends=[
                 {"year": 2020, "amount": 35.0},
                 {"year": 2021, "amount": 37.0},
@@ -129,13 +142,23 @@ class TestGordonModelLogic(unittest.TestCase):
                 {"year": "2024", "stockholders_equity": 18000e8, "total_assets": 50000e8},  # 36.0% >= 35%
             ],
         )
-        res = evaluate_stock(asahi, ScreeningParams())
+        res = evaluate_stock(asahi, ScreeningParams(valuation_mode="dividend"))
         self.assertTrue(res["g_growth_bonus_applied"])
         self.assertAlmostEqual(res["g_used"], 0.028, places=4)
         # P* = 48 * 1.028 / (0.052 - 0.028) = 2056.0 -> clearly undervalued vs 1600
-        self.assertAlmostEqual(res["intrinsic_price"], 2056.0, places=0)
+        self.assertAlmostEqual(res["dividend_intrinsic_price"], 2056.0, places=0)
         self.assertTrue(res["passes_health"])
         self.assertTrue(res["passes_all"])
+
+        # Also in default Yoichi mode: 130 / (0.072 - 0.020) = 2500.0 -> undervalued, dual-model populated
+        res_y = evaluate_stock(asahi, ScreeningParams())
+        self.assertEqual(res_y["valuation_mode"], "yoichi")
+        self.assertAlmostEqual(res_y["yoichi_intrinsic_price"], 2500.0, places=0)
+        self.assertAlmostEqual(res_y["dividend_intrinsic_price"], 2056.0, places=0)
+        self.assertTrue(res_y["is_undervalued"])
+        # 3.0% - 2.66% = +0.34% < +1.5% -> JGB warning badge ON, but NOT excluded
+        self.assertTrue(res_y["weak_vs_jgb_warn"])
+        self.assertTrue(res_y["is_undervalued"])
 
         # Stock with recent dividend cut does NOT get 2.8% bonus (capped at normal 2.0%)
         cut_div = _healthy_stock(
@@ -148,9 +171,10 @@ class TestGordonModelLogic(unittest.TestCase):
             ],
             dividend_rate=75.0,
         )
-        res_cut = evaluate_stock(cut_div, ScreeningParams())
+        res_cut = evaluate_stock(cut_div, ScreeningParams(valuation_mode="dividend"))
         self.assertFalse(res_cut["g_growth_bonus_applied"])
         self.assertLessEqual(res_cut["g_used"], 0.02)
+        self.assertTrue(res_cut["had_cut_5y"])
 
     def test_single_year_dividend_spike_stabilizes_intrinsic_price(self) -> None:
         # Commemorative dividend jumps from 60 -> 120 (+100%) in the final year
@@ -165,13 +189,13 @@ class TestGordonModelLogic(unittest.TestCase):
                 {"year": 2024, "amount": 120.0},
             ],
         )
-        res = evaluate_stock(stock, ScreeningParams())
+        res = evaluate_stock(stock, ScreeningParams(valuation_mode="dividend"))
         self.assertTrue(res["single_year_div_spike"])
         self.assertTrue(res["d0_stabilized"])
         # D0 for GGM should be stabilized at 60 * 1.15 = 69.0 instead of raw 120.0
         self.assertAlmostEqual(res["d0_effective"], 69.0, places=1)
         naive_price = 120.0 * 1.028 / (0.052 - 0.028)
-        self.assertLess(res["intrinsic_price"], naive_price * 0.65)
+        self.assertLess(res["dividend_intrinsic_price"], naive_price * 0.65)
         self.assertFalse(res["china_risk"])
 
     def test_china_risk_and_5y_non_cut_filters(self) -> None:
@@ -212,16 +236,136 @@ class TestGordonModelLogic(unittest.TestCase):
         self.assertTrue(res_high_default["passes_all"])
         self.assertFalse(res_high_filtered["passes_all"])
 
-        # High payout >= 70% and micro-cap < 100億円 rejected by default
-        high_pay = _healthy_stock(payout_ratio=0.75)
-        res_hp = evaluate_stock(high_pay, ScreeningParams(enable_payout_limit=False))
-        self.assertTrue(res_hp["high_payout_risk"])
-        self.assertFalse(res_hp["passes_all"])
+        # Default: ALL top-bar exclusion filters are OFF (badge-only, never silently drop candidates)
+        default_p = ScreeningParams()
+        self.assertFalse(default_p.exclude_high_payout_70)
+        self.assertFalse(default_p.exclude_small_cap_100)
+        self.assertFalse(default_p.require_low_volatility_22)
+        self.assertFalse(default_p.require_5y_non_cut)
+        self.assertFalse(default_p.exclude_china_risk)
 
+        # High payout >= 70% gets badge without auto-exclusion when filter OFF, excluded when filter ON
+        high_pay = _healthy_stock(payout_ratio=0.75)
+        res_hp_badge = evaluate_stock(high_pay, ScreeningParams(enable_payout_limit=False))
+        self.assertTrue(res_hp_badge["high_payout_risk"])
+        self.assertTrue(res_hp_badge["is_undervalued"])
+        res_hp_ex = evaluate_stock(high_pay, ScreeningParams(enable_payout_limit=False, exclude_high_payout_70=True))
+        self.assertFalse(res_hp_ex["passes_all"])
+
+        # Micro-cap < 100億円 gets badge without auto-exclusion when filter OFF, excluded when filter ON
         micro_cap = _healthy_stock(market_cap=60e8)  # 60億円 < 100億円
-        res_mc = evaluate_stock(micro_cap, ScreeningParams())
-        self.assertTrue(res_mc["small_cap_risk"])
-        self.assertFalse(res_mc["passes_all"])
+        res_mc_badge = evaluate_stock(micro_cap, ScreeningParams())
+        self.assertTrue(res_mc_badge["small_cap_risk"])
+        self.assertTrue(res_mc_badge["is_undervalued"])
+        res_mc_ex = evaluate_stock(micro_cap, ScreeningParams(exclude_small_cap_100=True))
+        self.assertFalse(res_mc_ex["passes_all"])
+
+    def test_yoichi_holding_presets_and_denominator_guard(self) -> None:
+        stock = _healthy_stock(forward_eps=100.0, current_price=1500.0)
+        # 5Y: r=8.0%, g_cap=2.0% -> denom=6.0% -> PER=16.7x -> P*=1667
+        r5 = evaluate_stock(stock, ScreeningParams.from_dict({"valuation_mode": "yoichi", "holding_period": 5}))
+        self.assertAlmostEqual(r5["yoichi_r"], 0.080, places=4)
+        self.assertAlmostEqual(r5["yoichi_theoretical_per"], 16.7, places=1)
+        self.assertAlmostEqual(r5["yoichi_intrinsic_price"], 100.0 / 0.06, places=0)
+
+        # 10Y (default): r=7.2%, g_cap=2.0% -> denom=5.2% -> PER=19.2x -> P*=1923
+        r10 = evaluate_stock(stock, ScreeningParams.from_dict({"valuation_mode": "yoichi", "holding_period": 10}))
+        self.assertAlmostEqual(r10["yoichi_r"], 0.072, places=4)
+        self.assertAlmostEqual(r10["yoichi_theoretical_per"], 19.2, places=1)
+        self.assertAlmostEqual(r10["yoichi_intrinsic_price"], 100.0 / 0.052, places=0)
+
+        # 20Y: r=6.3%, g_cap=1.8% -> denom=4.5% -> PER=22.2x -> P*=2222
+        r20 = evaluate_stock(stock, ScreeningParams.from_dict({"valuation_mode": "yoichi", "holding_period": 20}))
+        self.assertAlmostEqual(r20["yoichi_r"], 0.063, places=4)
+        self.assertAlmostEqual(r20["yoichi_theoretical_per"], 22.2, places=1)
+        self.assertAlmostEqual(r20["yoichi_intrinsic_price"], 100.0 / 0.045, places=0)
+
+        # Hard denominator floor guard: even if r=0.04 and g_cap=0.03 (raw spread 0.01 < 0.035), clamp to 0.035
+        r_guard = evaluate_stock(
+            stock,
+            ScreeningParams(valuation_mode="yoichi", yoichi_r=0.04, yoichi_g_cap=0.03, yoichi_min_spread=0.035),
+        )
+        self.assertGreaterEqual(r_guard["yoichi_denom"], 0.035)
+        self.assertAlmostEqual(r_guard["yoichi_intrinsic_price"], 100.0 / 0.035, places=0)
+
+    def test_yoichi_deficit_eps_zero_and_all_none_safety(self) -> None:
+        # Negative EPS -> Deficit, excluded from Yoichi P* cleanly with no exception or negative price
+        deficit = _healthy_stock(forward_eps=-45.0, trailing_eps=-30.0, eps=-45.0)
+        res_def = evaluate_stock(deficit, ScreeningParams())
+        self.assertTrue(res_def["yoichi_deficit"])
+        self.assertIsNone(res_def["yoichi_intrinsic_price"])
+        self.assertFalse(res_def["is_undervalued"])
+
+        # Zero EPS -> Deficit / non-calculable cleanly
+        zero_eps = _healthy_stock(forward_eps=0.0, trailing_eps=0.0, eps=0.0)
+        res_zero = evaluate_stock(zero_eps, ScreeningParams())
+        self.assertTrue(res_zero["yoichi_deficit"])
+        self.assertIsNone(res_zero["yoichi_intrinsic_price"])
+
+        # Completely sparse / None-filled record -> zero exceptions, no NaN/Inf anywhere
+        sparse = {
+            "code": "0000.T",
+            "name": None,
+            "sector": None,
+            "current_price": None,
+            "dividend_rate": None,
+            "forward_eps": None,
+            "trailing_eps": None,
+            "eps": None,
+            "avg_eps": None,
+            "roe": None,
+            "payout_ratio": None,
+            "market_cap": None,
+            "annual_volatility": None,
+            "annual_dividends": None,
+            "financial_history": None,
+            "balance_history": None,
+            "cashflow_history": None,
+        }
+        res_sparse = evaluate_stock(sparse, ScreeningParams())
+        self.assertIsNone(res_sparse["yoichi_intrinsic_price"])
+        self.assertIsNone(res_sparse["dividend_intrinsic_price"])
+        self.assertFalse(res_sparse["is_undervalued"])
+        for k, v in res_sparse.items():
+            if isinstance(v, float):
+                self.assertFalse(math.isnan(v) or math.isinf(v), f"NaN/Inf in {k}")
+
+    def test_yoichi_special_profit_low_roe_and_jgb_spreads(self) -> None:
+        # Low ROE (<8%) & special profit spike (forward_eps >> avg_eps) & very low PER (<6x)
+        trap = _healthy_stock(
+            current_price=1000.0,
+            dividend_rate=30.0,  # 3.0% yield -> spread vs 2.66% JGB = +0.34% < +1.5%
+            forward_eps=250.0,  # PER = 4.0x, > 2.2x avg_eps(80)
+            avg_eps=80.0,
+            forward_pe=4.0,
+            roe=0.055,  # 5.5% < 8%
+        )
+        res = evaluate_stock(trap, ScreeningParams(jgb_10y_yield=0.0266, deposit_rate=0.003))
+        self.assertTrue(res["special_profit_low_roe_warn"])
+        self.assertTrue(len(res["special_profit_low_roe_reasons"]) >= 2)
+        self.assertAlmostEqual(res["div_spread_jgb"], 0.03 - 0.0266, places=4)
+        self.assertAlmostEqual(res["earnings_spread_jgb"], 0.25 - 0.0266, places=4)
+        self.assertAlmostEqual(res["div_spread_deposit"], 0.03 - 0.003, places=4)
+        self.assertTrue(res["weak_vs_jgb_warn"])
+        # Still NOT auto-excluded from undervalued list
+        self.assertTrue(res["is_undervalued"])
+
+    def test_static_dom_ids_and_preserved_localstorage_keys(self) -> None:
+        static_dir = Path(__file__).resolve().parent.parent / "static"
+        html = (static_dir / "index.html").read_text(encoding="utf-8")
+        js = (static_dir / "app.js").read_text(encoding="utf-8")
+
+        # Mandatory localStorage keys must remain unchanged
+        self.assertIn("ggm_favorites_v1", js)
+        self.assertIn("ggm_passcode_verified_sig", js)
+        self.assertIn("ggm_sound_enabled", js)
+
+        # Every static el("...") lookup in app.js must exist in index.html or be created dynamically in app.js
+        html_ids = set(re.findall(r'id="([^"]+)"', html))
+        dyn_ids = set(re.findall(r'id="([^"]+)"', js))
+        js_refs = set(re.findall(r'\bel\("([^"]+)"\)', js))
+        missing = sorted(js_refs - html_ids - dyn_ids)
+        self.assertEqual(missing, [], f"Missing DOM IDs referenced by app.js: {missing}")
 
     def test_liquidity_priority_ordering(self) -> None:
         items = [
@@ -290,9 +434,10 @@ class TestGordonModelLogic(unittest.TestCase):
         out = screen_stocks(list(SAMPLE_STOCKS.values()), params)
         self.assertEqual(out["summary"]["total_count"], len(SAMPLE_STOCKS))
         self.assertIsNotNone(out["summary"]["avg_equity_ratio"])
-        passed_flags = [r["passes_all"] for r in out["results"]]
-        first_false = passed_flags.index(False) if False in passed_flags else len(passed_flags)
-        self.assertTrue(all(passed_flags[:first_false]))
+        self.assertIn("undervalued_count", out["summary"])
+        undervalued_flags = [r["is_undervalued"] for r in out["results"]]
+        first_false = undervalued_flags.index(False) if False in undervalued_flags else len(undervalued_flags)
+        self.assertTrue(all(undervalued_flags[:first_false]))
 
 
 class TestWebAPI(AsyncHTTPTestCase):
@@ -302,7 +447,7 @@ class TestWebAPI(AsyncHTTPTestCase):
         # Seed one real-schema stock into temp SQLite cache
         rec = _healthy_stock(
             code="7203.T",
-            schema_version=3,
+            schema_version=4,
             data_source="yahoo_finance",
             fetched_ts=time.time(),
             fetched_at="2026-12-16 02:00",
@@ -337,9 +482,16 @@ class TestWebAPI(AsyncHTTPTestCase):
         self.assertIn("mobileCardList", html)
         self.assertIn("skeletonList", html)
         self.assertIn("chatModal", html)
-        self.assertIn("おすすめ3銘柄は？", html)
-        self.assertIn("高配当で安全な株は？", html)
-        self.assertIn("割安度トップ5", html)
+        self.assertIn("btnModeYoichi", html)
+        self.assertIn("btnModeDividend", html)
+        self.assertIn("yoichiChalkboardBar", html)
+        self.assertIn("jgb10yYield", html)
+        self.assertIn("depositRate", html)
+        self.assertIn("tabUndervalued", html)
+        self.assertIn("洋一モードで割安TOP3", html)
+        self.assertIn("国債よりお得な株は？", html)
+        self.assertIn("10年保有のおすすめは？", html)
+        self.assertIn("2502を両モデル比較", html)
         self.assertIn("低ボラ安定株は？", html)
         self.assertIn("desktopScanLabel", html)
         self.assertIn("passcodeOverlay", html)
@@ -350,6 +502,8 @@ class TestWebAPI(AsyncHTTPTestCase):
         self.assertIn("favDirectAddPanel", html)
         self.assertIn("tabNotable", html)
         self.assertIn("annual_volatility:asc", html)
+        self.assertIn("1990年以降の10年保有参考", html)
+        self.assertIn("動画内の厳密な金利・成長率の原数値は非公開のため", html)
 
         health = self.fetch("/healthz")
         self.assertEqual(health.code, 200)
@@ -400,6 +554,12 @@ class TestWebAPI(AsyncHTTPTestCase):
         self.assertIn("payout_ratio", first)
         self.assertIn("ocf_oku", first)
 
+        presets_resp = self.fetch("/api/presets")
+        self.assertEqual(presets_resp.code, 200)
+        presets_data = json.loads(presets_resp.body.decode("utf-8"))
+        self.assertIn("yoichi_presets", presets_data)
+        self.assertIn("10", presets_data["yoichi_presets"])
+
         csv_resp = self.fetch(
             "/api/export/csv",
             method="POST",
@@ -407,6 +567,10 @@ class TestWebAPI(AsyncHTTPTestCase):
         )
         self.assertEqual(csv_resp.code, 200)
         text = csv_resp.body.decode("utf-8-sig")
+        self.assertIn("利益モデル理論株価(円)", text)
+        self.assertIn("理論PER(倍)", text)
+        self.assertIn("配当モデル理論株価(円)", text)
+        self.assertIn("対国債配当スプレッド(%)", text)
         self.assertIn("自己資本比率(%)", text)
         self.assertIn("配当性向(%)", text)
         self.assertIn("営業CF(億円)", text)
@@ -415,39 +579,49 @@ class TestWebAPI(AsyncHTTPTestCase):
         self.assertIn("外需・中国注意", text)
 
     def test_chat_advisor_local_responses(self) -> None:
-        # 1) Top recommendations
+        # 1) Yoichi mode TOP3
         r1 = self.fetch(
             "/api/chat",
             method="POST",
-            body=json.dumps({"message": "おすすめ3銘柄は？", "group_id": "core_dividend"}),
+            body=json.dumps(
+                {
+                    "message": "洋一モードで割安TOP3",
+                    "group_id": "core_dividend",
+                    "params": {"valuation_mode": "yoichi", "holding_period": 10, "jgb_10y_yield": 0.0266},
+                }
+            ),
         )
         self.assertEqual(r1.code, 200)
         d1 = json.loads(r1.body.decode("utf-8"))
         self.assertEqual(d1["engine"], "local")
         self.assertIn("7203", d1["reply"])
+        self.assertIn("利益モデル", d1["reply"])
+        self.assertIn("配当モデル", d1["reply"])
         self.assertIn("7203", d1["matched_codes"])
 
-        # 2) Specific stock diagnosis by code
+        # 2) Specific stock dual-model comparison by code
         r2 = self.fetch(
             "/api/chat",
             method="POST",
-            body=json.dumps({"message": "7203の診断をして", "group_id": "core_dividend"}),
+            body=json.dumps({"message": "7203を両モデル比較して", "group_id": "core_dividend"}),
         )
         self.assertEqual(r2.code, 200)
         d2 = json.loads(r2.body.decode("utf-8"))
-        self.assertIn("診断", d2["reply"])
-        self.assertIn("理論株価", d2["reply"])
-        self.assertIn("自己資本比率", d2["reply"])
+        self.assertIn("両モデル比較診断", d2["reply"])
+        self.assertIn("利益モデル", d2["reply"])
+        self.assertIn("配当モデル", d2["reply"])
+        self.assertIn("対10年国債", d2["reply"])
 
-        # 3) High dividend safe query
+        # 3) JGB spread comparison query
         r3 = self.fetch(
             "/api/chat",
             method="POST",
-            body=json.dumps({"message": "高配当で安全な株は？", "group_id": "core_dividend"}),
+            body=json.dumps({"message": "国債よりお得な株は？", "group_id": "core_dividend"}),
         )
         self.assertEqual(r3.code, 200)
         d3 = json.loads(r3.body.decode("utf-8"))
-        self.assertIn("高配当", d3["reply"])
+        self.assertIn("国債", d3["reply"])
+        self.assertIn("7203", d3["matched_codes"])
 
         # 4) Low-volatility query
         r4 = self.fetch(

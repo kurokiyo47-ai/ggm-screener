@@ -212,9 +212,35 @@
           <div id="watchlistChips" class="chip-list"></div>
         </section>
 
+        <section class="panel panel-yoichi-settings">
+          <div class="panel-header">
+            <h2>2. 洋一モード・国債/預金比較</h2>
+            <span class="must-badge">利益還元式</span>
+          </div>
+          <div class="formula-box">
+            <div class="formula-math">P* = EPS / (r − g) ｜ 理論PER = 1 / (r − g)</div>
+            <div class="formula-note" id="yoichiFormulaNote">10年保有: r=7.2% / g上限=2.0%（分母下限3.5%ガード）</div>
+          </div>
+          <div class="input-grid-2">
+            <div class="form-group">
+              <label for="jgb10yYield">10年国債利回り (%)</label>
+              <input type="number" id="jgb10yYield" class="text-input" min="0" max="15" step="0.01" value="2.66" />
+            </div>
+            <div class="form-group">
+              <label for="depositRate">定期預金金利 (%)</label>
+              <input type="number" id="depositRate" class="text-input" min="0" max="10" step="0.05" value="0.30" />
+            </div>
+          </div>
+          <p class="help-text">※動画内の厳密な金利・成長率の原数値は非公開のため、利益還元式に保有期間別平均収益率を組み合わせた試算値です。</p>
+          <details class="ref-details">
+            <summary>参考データ（1990年以降の10年保有比較）</summary>
+            <p class="help-text">1990年以降の10年保有参考：株式 2.0%（標準偏差6.6%）／国債 1.7%（標準偏差1.8%）／預金 0.9%（標準偏差1.7%）</p>
+          </details>
+        </section>
+
         <section class="panel">
           <div class="panel-header">
-            <h2>2. ゴードン成長モデル (DDM)</h2>
+            <h2>3. 従来（配当モデル / DDM）</h2>
             <button id="btnResetParams" class="btn-link">初期値</button>
           </div>
 
@@ -271,7 +297,7 @@
 
         <section class="panel">
           <div class="panel-header">
-            <h2>3. 営業利益クオリティ条件</h2>
+            <h2>4. 営業利益クオリティ条件</h2>
           </div>
 
           <div class="slider-group">
@@ -313,8 +339,8 @@
 
         <section class="panel panel-must">
           <div class="panel-header">
-            <h2>4. 財務健全性・キャッシュフロー</h2>
-            <span class="must-badge">自己資本比率マスト</span>
+            <h2>5. 財務健全性・キャッシュフロー</h2>
+            <span class="must-badge">自己資本比率35%+</span>
           </div>
 
           <div class="slider-group">
@@ -372,7 +398,7 @@
 
         <section class="panel panel-muted">
           <div class="panel-header">
-            <h2>5. 高速化・制限対策・キャッシュ</h2>
+            <h2>6. 高速化・制限対策・キャッシュ</h2>
           </div>
           <div class="form-group">
             <label for="concurrencySelect">並列取得数（共有レート制御付き）</label>
@@ -424,7 +450,26 @@
 
     <!-- Main Dashboard -->
     <main class="main-content">
-      <!-- Top Filter Bar: One-Tap Presets + Domestic (China-Risk) & 5Y Non-Cut Toggles -->
+      <!-- Mode Switcher (Yoichi Mode vs Traditional Dividend Model) + Chalkboard Bar -->
+      <section class="yoichi-mode-bar" aria-label="評価モード切替">
+        <div class="mode-switch-row">
+          <div class="mode-segmented" role="tablist" aria-label="評価モデル切替">
+            <button type="button" class="mode-btn active" data-valuation-mode="yoichi" id="btnModeYoichi">🎓 洋一モード</button>
+            <button type="button" class="mode-btn" data-valuation-mode="dividend" id="btnModeDividend">💰 従来（配当モデル）</button>
+          </div>
+          <div id="holdingPresetGroup" class="holding-pills" aria-label="保有期間プリセット">
+            <button type="button" class="holding-pill" data-holding-period="5">5年<span class="hp-sub">r=8.0%</span></button>
+            <button type="button" class="holding-pill active" data-holding-period="10">10年<span class="hp-sub">r=7.2%</span></button>
+            <button type="button" class="holding-pill" data-holding-period="20">20年<span class="hp-sub">r=6.3%</span></button>
+          </div>
+        </div>
+        <div id="yoichiChalkboardBar" class="chalkboard-bar">
+          <span class="chalk-dot"></span>
+          <span id="yoichiStatusText">洋一モード中｜10年保有 r=7.2% / g上限2.0% / 理論PER上限19.2倍 / 国債2.66%</span>
+        </div>
+      </section>
+
+      <!-- Top Filter Bar: Quick Presets + All-OFF Optional Filters (Badges Always Visible) -->
       <section class="top-filter-card" aria-label="クイック条件フィルター">
         <div class="quick-preset-row">
           <span class="quick-preset-label">条件プリセット</span>
@@ -442,12 +487,12 @@
         </div>
         <div class="quick-toggle-row">
           <label class="quick-switch-chip" for="excludeHighPayout70">
-            <input type="checkbox" id="excludeHighPayout70" checked />
-            <span>減配リスク除外（配当性向 70%以上を除外）</span>
+            <input type="checkbox" id="excludeHighPayout70" />
+            <span>配当性向70%以上除外</span>
           </label>
           <label class="quick-switch-chip" for="excludeSmallCap100">
-            <input type="checkbox" id="excludeSmallCap100" checked />
-            <span>超小型株除外（時価総額 100億円未満を除外）</span>
+            <input type="checkbox" id="excludeSmallCap100" />
+            <span>時価総額100億未満除外</span>
           </label>
           <label class="quick-switch-chip" for="require5yNonCut">
             <input type="checkbox" id="require5yNonCut" />
@@ -455,11 +500,11 @@
           </label>
           <label class="quick-switch-chip" for="requireLowVol22">
             <input type="checkbox" id="requireLowVol22" />
-            <span>値動き安定のみ（標準偏差 22%以下）</span>
+            <span>値動き安定のみ(22%以下)</span>
           </label>
           <label class="quick-switch-chip" for="excludeChinaRisk">
             <input type="checkbox" id="excludeChinaRisk" />
-            <span>内需中心のみ（中国関連注意を除外）</span>
+            <span>内需中心のみ(中国注意除外)</span>
           </label>
         </div>
       </section>
@@ -475,9 +520,9 @@
       <!-- KPI Summary Cards -->
       <section class="kpi-grid kpi-grid-5" id="kpiSection">
         <div class="kpi-card kpi-accent">
-          <div class="kpi-label">抽出銘柄（合格）</div>
+          <div class="kpi-label">割安銘柄（理論株価＞現在値）</div>
           <div class="kpi-value" id="kpiPassed">-</div>
-          <div class="kpi-sub" id="kpiPassedSub">対象 - 銘柄中</div>
+          <div class="kpi-sub" id="kpiPassedSub">取得済 - 銘柄中</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">平均割安度</div>
@@ -525,7 +570,7 @@
       <section class="card table-card">
         <div class="card-header table-controls">
           <div class="tab-group">
-            <button class="tab-btn active" data-filter-tab="passed" id="tabPassed">合格 (0)</button>
+            <button class="tab-btn active" data-filter-tab="undervalued" id="tabUndervalued">割安 (0)</button>
             <button class="tab-btn" data-filter-tab="notable" id="tabNotable">注目 (0)</button>
             <button class="tab-btn" data-filter-tab="all" id="tabAll">全取得済 (0)</button>
             <button class="tab-btn" data-filter-tab="favorites" id="tabFavorites">★ お気に入り (0)</button>
@@ -576,19 +621,18 @@
                 <th data-sort="short_code">コード</th>
                 <th data-sort="name">銘柄名（タップで中国売上検索）</th>
                 <th class="num" data-sort="current_price">現在株価</th>
-                <th class="num" data-sort="intrinsic_price">理論株価 P*</th>
+                <th class="num" data-sort="yoichi_intrinsic_price">利益モデル P* / 理論PER</th>
+                <th class="num" data-sort="dividend_intrinsic_price">配当モデル P*</th>
                 <th class="num" data-sort="margin_of_safety">割安度</th>
                 <th class="num" data-sort="annual_volatility">標準偏差(年率)</th>
-                <th class="num" data-sort="dividend_yield">配当利回り</th>
-                <th class="num" data-sort="consecutive_non_cut_years">非減配 / 5年配当推移</th>
-                <th class="num" data-sort="g_used">成長率 g</th>
-                <th class="num" data-sort="op_income_oku">営業利益</th>
+                <th class="num" data-sort="dividend_yield">配当利回り / 対国債</th>
+                <th class="num" data-sort="consecutive_non_cut_years">非減配 / 5年推移</th>
                 <th class="num" data-sort="op_margin">営業利益率</th>
                 <th class="num" data-sort="equity_ratio">自己資本比率</th>
                 <th class="num" data-sort="payout_ratio">配当性向</th>
                 <th class="num" data-sort="ocf_oku">営業CF</th>
                 <th class="num" data-sort="score">スコア</th>
-                <th>判定 / 注意</th>
+                <th>バッジ / 注意</th>
               </tr>
             </thead>
             <tbody id="resultsTbody"></tbody>
@@ -660,13 +704,12 @@
     <div id="chatMessages" class="chat-messages"></div>
 
     <div class="chat-quick-chips" aria-label="ワンタップ質問">
-      <button class="chat-chip" data-q="おすすめ3銘柄は？">おすすめ3銘柄は？</button>
-      <button class="chat-chip" data-q="高配当で安全な株は？">高配当で安全な株は？</button>
+      <button class="chat-chip" data-q="洋一モードで割安TOP3">洋一モードで割安TOP3</button>
+      <button class="chat-chip" data-q="国債よりお得な株は？">国債よりお得な株は？</button>
+      <button class="chat-chip" data-q="10年保有のおすすめは？">10年保有のおすすめは？</button>
+      <button class="chat-chip" data-q="2502を両モデル比較">2502を両モデル比較</button>
       <button class="chat-chip" data-q="低ボラ安定株は？">低ボラ安定株は？</button>
-      <button class="chat-chip" data-q="割安度トップ5">割安度トップ5</button>
-      <button class="chat-chip" data-q="内需株だけ教えて">内需株だけ教えて</button>
-      <button class="chat-chip" data-q="過去5年減配なしは？">過去5年減配なしは？</button>
-      <button class="chat-chip" data-q="キャッシュ創出力トップ3">キャッシュ創出力トップ3</button>
+      <button class="chat-chip" data-q="高配当で安全な株は？">高配当で安全な株は？</button>
     </div>
 
     <form id="chatForm" class="chat-input-bar">
