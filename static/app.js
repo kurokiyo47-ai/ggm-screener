@@ -180,13 +180,13 @@ function bindPasscodeEvents() {
 const QUICK_PRESETS = {
   default: {
     label: "デフォルト",
-    discount_rate: 0.085,
-    g_cap: 0.02,
+    discount_rate: 0.062,
+    g_cap: 0.022,
     g_years: 5,
-    min_margin_of_safety: 0.15,
+    min_margin_of_safety: 0.05,
     exclude_dividend_cut: false,
     clamp_negative_g_zero: false,
-    min_operating_margin: 0.10,
+    min_operating_margin: 0.07,
     min_operating_income_oku: 100,
     min_profitable_years: 3,
     require_op_growth: false,
@@ -201,13 +201,13 @@ const QUICK_PRESETS = {
   },
   ironclad: {
     label: "鉄壁高配当",
-    discount_rate: 0.085,
-    g_cap: 0.02,
+    discount_rate: 0.062,
+    g_cap: 0.022,
     g_years: 5,
-    min_margin_of_safety: 0.10,
+    min_margin_of_safety: 0.05,
     exclude_dividend_cut: true,
     clamp_negative_g_zero: false,
-    min_operating_margin: 0.10,
+    min_operating_margin: 0.08,
     min_operating_income_oku: 100,
     min_profitable_years: 3,
     require_op_growth: false,
@@ -222,13 +222,13 @@ const QUICK_PRESETS = {
   },
   cashflow: {
     label: "キャッシュ創出力重視",
-    discount_rate: 0.085,
-    g_cap: 0.02,
+    discount_rate: 0.062,
+    g_cap: 0.022,
     g_years: 5,
-    min_margin_of_safety: 0.10,
+    min_margin_of_safety: 0.05,
     exclude_dividend_cut: false,
     clamp_negative_g_zero: false,
-    min_operating_margin: 0.12,
+    min_operating_margin: 0.09,
     min_operating_income_oku: 100,
     min_profitable_years: 3,
     require_op_growth: false,
@@ -533,7 +533,8 @@ function updateSliderLabels() {
   el("minOpIncomeVal").textContent = `${minOpIncome.toLocaleString("ja-JP")}億円`;
   el("minEquityRatioVal").textContent = `${minEq.toFixed(0)}%`;
   el("maxPayoutRatioVal").textContent = `${maxPayout.toFixed(0)}%`;
-  el("formulaSummary").textContent = `r = ${r.toFixed(2)}%, g上限 = ${gCap.toFixed(2)}%（5年トレンドならし）`;
+  const spread = Math.max(0, r - gCap).toFixed(1);
+  el("formulaSummary").textContent = `r = ${r.toFixed(2)}%, g上限 = ${gCap.toFixed(2)}%（分母 ${spread}%・5年トレンドならし）`;
 
   el("payoutSliderGroup").style.opacity = el("enablePayoutLimit").checked ? "1" : "0.45";
   el("ocfYearsGroup").style.opacity = el("requirePositiveOcf").checked ? "1" : "0.45";
@@ -741,6 +742,13 @@ function bindEvents() {
   el("btnMobileScan").addEventListener("click", handleScanToggleClick);
   el("btnBannerFetch").addEventListener("click", resumeAutoScan);
   el("btnEmptyScan").addEventListener("click", resumeAutoScan);
+  el("btnEmptyNotable").addEventListener("click", () => {
+    document.querySelectorAll("[data-filter-tab]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.filterTab === "notable");
+    });
+    state.filterTab = "notable";
+    renderResults();
+  });
   el("btnRefreshPassed").addEventListener("click", refreshPassedStocks);
   el("btnStopFetch").addEventListener("click", pauseAutoScan);
   el("btnExportCsv").addEventListener("click", exportCsv);
@@ -1108,8 +1116,8 @@ function renderKPIs() {
   el("kpiAvgGSub").textContent = `配当性向 ${fmtPct(s.avg_payout_ratio, 1)} / g ${fmtPct(s.avg_g_used, 2)}`;
 
   el("tabPassed").textContent = `合格 (${s.passed_count ?? 0})`;
+  el("tabNotable").textContent = `注目 (${s.notable_count ?? 0})`;
   el("tabAll").textContent = `全取得済 (${s.total_count ?? 0})`;
-  el("tabValOnly").textContent = `割安のみ (${s.valuation_only_count ?? 0})`;
 }
 
 function formatEta(seconds) {
@@ -1329,8 +1337,9 @@ function getFilteredAndSortedResults() {
 
   if (state.filterTab === "passed") {
     rows = rows.filter((r) => r.passes_all);
-  } else if (state.filterTab === "val_only") {
-    rows = rows.filter((r) => r.passes_valuation && !r.passes_all);
+  } else if (state.filterTab === "notable") {
+    const notables = rows.filter((r) => r.is_notable);
+    rows = notables.length ? notables : rows.slice().sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, 20);
   }
 
   if (state.searchQuery) {
@@ -1343,7 +1352,7 @@ function getFilteredAndSortedResults() {
     );
   }
 
-  const key = state.sortKey;
+  const key = state.filterTab === "notable" && state.sortKey === "margin_of_safety" ? "score" : state.sortKey;
   const dir = state.sortDir === "asc" ? 1 : -1;
   rows.sort((a, b) => {
     const va = a[key];
@@ -1362,6 +1371,7 @@ function renderResults() {
   const empty = el("emptyState");
   const emptyText = el("emptyStateText");
   const emptyBtn = el("btnEmptyScan");
+  const emptyNotableBtn = el("btnEmptyNotable");
   const loadMoreWrap = el("loadMoreWrap");
   const allRows = getFilteredAndSortedResults();
 
@@ -1378,6 +1388,7 @@ function renderResults() {
   if (!allRows.length) {
     loadMoreWrap.classList.add("hidden");
     empty.classList.remove("hidden");
+    emptyNotableBtn.classList.add("hidden");
     if (state.filterTab === "favorites") {
       emptyText.textContent = "お気に入り銘柄はまだありません。気になる銘柄の「☆」をタップするとこの端末に永続保存されます。";
       emptyBtn.classList.add("hidden");
@@ -1388,8 +1399,11 @@ function renderResults() {
       emptyBtn.classList.toggle("hidden", Boolean(state.fetchJobId));
     } else {
       emptyText.textContent =
-        "現在の条件に一致する銘柄がありません。上部のプリセット・チェックボックスやフィルタ条件を調整してください。";
+        "現在の条件に一致する完全合格銘柄がありません。「注目（スコア上位）」タブで準合格の優良候補を確認するか、条件を微調整してください。";
       emptyBtn.classList.add("hidden");
+      if (state.filterTab === "passed" && state.results.length > 0) {
+        emptyNotableBtn.classList.remove("hidden");
+      }
     }
     return;
   }
@@ -1462,7 +1476,7 @@ function renderResults() {
 
     const statusBadgesHtml = `
       <div class="badge-row">
-        ${r.passes_all ? `<span class="badge-pass">✓ 合格</span>` : `<span class="badge-fail">対象外</span>`}
+        ${r.passes_all ? `<span class="badge-pass">✓ 合格</span>` : r.is_notable ? `<span class="badge-notable">★ 注目</span>` : `<span class="badge-fail">対象外</span>`}
         ${volBadge}
         ${highPayoutBadge}
         ${chinaBadge}
@@ -1530,7 +1544,7 @@ function renderResults() {
             <span class="sc-score-pill">スコア ${r.score.toFixed(0)}</span>
             <button type="button" class="btn-star${favActive ? " is-fav" : ""}" data-fav-btn aria-label="お気に入り">${favActive ? "★" : "☆"}</button>
           </div>
-          ${r.passes_all ? `<span class="badge-pass">✓ 合格</span>` : `<span class="badge-fail">対象外</span>`}
+          ${r.passes_all ? `<span class="badge-pass">✓ 合格</span>` : r.is_notable ? `<span class="badge-notable">★ 注目</span>` : `<span class="badge-fail">対象外</span>`}
         </div>
       </div>
 

@@ -377,8 +377,10 @@ def _build_gemini_context(
         )
 
     return (
-        f"現在のスクリーニング設定: 割引率r={params.get('discount_rate', 0.085)*100:.2f}%, "
-        f"配当成長率g上限={params.get('g_cap', 0.02)*100:.2f}%, "
+        f"現在のスクリーニング設定: 割引率r={params.get('discount_rate', 0.062)*100:.2f}%, "
+        f"配当成長率g上限={params.get('g_cap', 0.022)*100:.2f}%, "
+        f"最低営業利益率={params.get('min_operating_margin', 0.07)*100:.1f}%, "
+        f"最低割安度={params.get('min_margin_of_safety', 0.05)*100:.1f}%, "
         f"最低自己資本比率={params.get('min_equity_ratio', 0.40)*100:.0f}%, "
         f"上限配当性向={params.get('max_payout_ratio', 0.65)*100:.0f}%\n"
         f"スキャン状況: {coverage.get('cached_live_in_universe', len(results))}/{coverage.get('universe_total', len(results))}社取得済, "

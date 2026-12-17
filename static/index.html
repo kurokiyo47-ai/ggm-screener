@@ -220,25 +220,25 @@
 
           <div class="formula-box">
             <div class="formula-math">P* = D<sub>0</sub> × (1 + g) / (r − g)</div>
-            <div class="formula-note" id="formulaSummary">r = 8.50%, g上限 = 2.00%（5年トレンドならし）</div>
+            <div class="formula-note" id="formulaSummary">r = 6.20%, g上限 = 2.20%（分母4.0%・5年トレンドならし）</div>
           </div>
 
           <div class="slider-group">
             <div class="slider-header">
               <label for="discountRate">要求収益率 (割引率 r)</label>
-              <span class="slider-val" id="discountRateVal">8.50%</span>
+              <span class="slider-val" id="discountRateVal">6.20%</span>
             </div>
-            <input type="range" id="discountRate" min="4.0" max="15.0" step="0.25" value="8.5" />
-            <div class="slider-ticks"><span>4% (緩め)</span><span>8.5% 標準</span><span>15% (厳格)</span></div>
+            <input type="range" id="discountRate" min="4.0" max="12.0" step="0.1" value="6.2" />
+            <div class="slider-ticks"><span>4.0%</span><span>6.2% 標準</span><span>12.0%</span></div>
           </div>
 
           <div class="slider-group">
             <div class="slider-header">
               <label for="gCap">配当成長率 g 上限キャップ</label>
-              <span class="slider-val" id="gCapVal">2.00%</span>
+              <span class="slider-val" id="gCapVal">2.20%</span>
             </div>
-            <input type="range" id="gCap" min="0.0" max="8.0" step="0.25" value="2.0" />
-            <div class="slider-ticks"><span>0% 保守的</span><span>2.0% 標準</span><span>8% 強気</span></div>
+            <input type="range" id="gCap" min="0.0" max="6.0" step="0.1" value="2.2" />
+            <div class="slider-ticks"><span>0% 保守的</span><span>2.2% 標準</span><span>6.0% 強気</span></div>
           </div>
 
           <div class="form-group">
@@ -253,10 +253,10 @@
           <div class="slider-group">
             <div class="slider-header">
               <label for="minMos">最低割安度（安全余裕率）</label>
-              <span class="slider-val" id="minMosVal">15%</span>
+              <span class="slider-val" id="minMosVal">5%</span>
             </div>
-            <input type="range" id="minMos" min="-20" max="60" step="5" value="15" />
-            <div class="slider-ticks"><span>-20%</span><span>0% 理論値以下</span><span>60%</span></div>
+            <input type="range" id="minMos" min="-20" max="60" step="5" value="5" />
+            <div class="slider-ticks"><span>-20%</span><span>5% 標準</span><span>60%</span></div>
           </div>
 
           <label class="checkbox-row">
@@ -277,10 +277,10 @@
           <div class="slider-group">
             <div class="slider-header">
               <label for="minOpMargin">最低営業利益率</label>
-              <span class="slider-val" id="minOpMarginVal">10.0%</span>
+              <span class="slider-val" id="minOpMarginVal">7.0%</span>
             </div>
-            <input type="range" id="minOpMargin" min="0" max="30" step="1" value="10" />
-            <div class="slider-ticks"><span>0%</span><span>10% 優良</span><span>30% 超高収益</span></div>
+            <input type="range" id="minOpMargin" min="0" max="30" step="1" value="7" />
+            <div class="slider-ticks"><span>0%</span><span>7% 標準</span><span>30% 超高収益</span></div>
           </div>
 
           <div class="form-group">
@@ -441,25 +441,25 @@
           </div>
         </div>
         <div class="quick-toggle-row">
-          <label class="quick-switch-chip" for="requireLowVol22">
-            <input type="checkbox" id="requireLowVol22" checked />
-            <span>値動き安定のみ（年率標準偏差 22%以下）</span>
-          </label>
           <label class="quick-switch-chip" for="excludeHighPayout70">
             <input type="checkbox" id="excludeHighPayout70" checked />
             <span>減配リスク除外（配当性向 70%以上を除外）</span>
           </label>
           <label class="quick-switch-chip" for="excludeSmallCap100">
             <input type="checkbox" id="excludeSmallCap100" checked />
-            <span>超小型・低流動性株を除外（時価総額 100億円未満）</span>
-          </label>
-          <label class="quick-switch-chip" for="excludeChinaRisk">
-            <input type="checkbox" id="excludeChinaRisk" />
-            <span>内需中心のみ表示（中国関連注意を除外）</span>
+            <span>超小型株除外（時価総額 100億円未満を除外）</span>
           </label>
           <label class="quick-switch-chip" for="require5yNonCut">
             <input type="checkbox" id="require5yNonCut" />
-            <span>過去5年減配なしのみ表示</span>
+            <span>過去5年減配なしのみ</span>
+          </label>
+          <label class="quick-switch-chip" for="requireLowVol22">
+            <input type="checkbox" id="requireLowVol22" />
+            <span>値動き安定のみ（標準偏差 22%以下）</span>
+          </label>
+          <label class="quick-switch-chip" for="excludeChinaRisk">
+            <input type="checkbox" id="excludeChinaRisk" />
+            <span>内需中心のみ（中国関連注意を除外）</span>
           </label>
         </div>
       </section>
@@ -526,8 +526,8 @@
         <div class="card-header table-controls">
           <div class="tab-group">
             <button class="tab-btn active" data-filter-tab="passed" id="tabPassed">合格 (0)</button>
+            <button class="tab-btn" data-filter-tab="notable" id="tabNotable">注目 (0)</button>
             <button class="tab-btn" data-filter-tab="all" id="tabAll">全取得済 (0)</button>
-            <button class="tab-btn" data-filter-tab="val_only" id="tabValOnly">割安のみ (0)</button>
             <button class="tab-btn" data-filter-tab="favorites" id="tabFavorites">★ お気に入り (0)</button>
           </div>
           <div class="table-right-controls">
@@ -589,7 +589,10 @@
 
         <div id="emptyState" class="empty-state hidden">
           <p id="emptyStateText">条件に一致する銘柄がありません。</p>
-          <button id="btnEmptyScan" class="btn btn-primary hidden">▶ 実データスキャンを開始</button>
+          <div class="empty-actions">
+            <button id="btnEmptyNotable" class="btn btn-outline hidden">★ 注目（スコア上位）を見る</button>
+            <button id="btnEmptyScan" class="btn btn-primary hidden">▶ 実データスキャンを開始</button>
+          </div>
         </div>
       </section>
     </main>

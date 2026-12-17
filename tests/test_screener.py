@@ -92,10 +92,10 @@ class TestGordonModelLogic(unittest.TestCase):
         params = ScreeningParams()
         res = evaluate_stock(stock, params)
         self.assertTrue(res["g_capped"])
-        self.assertAlmostEqual(res["g_used"], 0.02, places=4)
-        expected_p = 100.0 * 1.02 / (0.085 - 0.02)
+        self.assertAlmostEqual(res["g_used"], 0.022, places=4)
+        expected_p = 100.0 * 1.022 / (0.062 - 0.022)
         self.assertAlmostEqual(res["intrinsic_price"], expected_p, places=0)
-        self.assertAlmostEqual(res["implied_g"], (0.085 * 1200.0 - 100.0) / 1300.0, places=4)
+        self.assertAlmostEqual(res["implied_g"], (0.062 * 1200.0 - 100.0) / 1300.0, places=4)
         self.assertAlmostEqual(res["equity_ratio"], 1250.0 / 2100.0, places=4)
         self.assertAlmostEqual(res["ocf_to_op_ratio"], 220.0 / 200.0, places=2)
         self.assertEqual(res["consecutive_non_cut_years"], 5)
@@ -126,7 +126,7 @@ class TestGordonModelLogic(unittest.TestCase):
         self.assertTrue(res["d0_stabilized"])
         # D0 for GGM should be stabilized at 60 * 1.15 = 69.0 instead of raw 120.0
         self.assertAlmostEqual(res["d0_effective"], 69.0, places=1)
-        naive_price = 120.0 * 1.02 / (0.085 - 0.02)
+        naive_price = 120.0 * 1.022 / (0.062 - 0.022)
         self.assertLess(res["intrinsic_price"], naive_price * 0.65)
         self.assertFalse(res["china_risk"])
 
@@ -156,14 +156,17 @@ class TestGordonModelLogic(unittest.TestCase):
         low_vol = _healthy_stock(code="9433.T", sector="情報・通信業", annual_volatility=0.15)
         high_vol = _healthy_stock(code="9998.T", sector="情報・通信業", annual_volatility=0.31)
         res_low = evaluate_stock(low_vol, ScreeningParams())
-        res_high = evaluate_stock(high_vol, ScreeningParams())
+        res_high_default = evaluate_stock(high_vol, ScreeningParams())
+        res_high_filtered = evaluate_stock(high_vol, ScreeningParams(require_low_volatility_22=True))
 
         self.assertTrue(res_low["low_volatility"])
         self.assertFalse(res_low["high_volatility"])
-        self.assertTrue(res_high["high_volatility"])
-        self.assertGreater(res_low["score"], res_high["score"])
+        self.assertTrue(res_high_default["high_volatility"])
+        self.assertGreater(res_low["score"], res_high_default["score"])
         self.assertTrue(res_low["passes_all"])
-        self.assertFalse(res_high["passes_all"])  # > 22% rejected by default require_low_volatility_22
+        # Default require_low_volatility_22 is False; turning it ON excludes > 22%
+        self.assertTrue(res_high_default["passes_all"])
+        self.assertFalse(res_high_filtered["passes_all"])
 
         # High payout >= 70% and micro-cap < 100億円 rejected by default
         high_pay = _healthy_stock(payout_ratio=0.75)
@@ -300,6 +303,7 @@ class TestWebAPI(AsyncHTTPTestCase):
         self.assertIn("excludeHighPayout70", html)
         self.assertIn("excludeSmallCap100", html)
         self.assertIn("tabFavorites", html)
+        self.assertIn("tabNotable", html)
         self.assertIn("annual_volatility:asc", html)
 
         health = self.fetch("/healthz")
@@ -336,7 +340,7 @@ class TestWebAPI(AsyncHTTPTestCase):
             body=json.dumps(
                 {
                     "group_id": "core_dividend",
-                    "params": {"discount_rate": 0.085, "g_cap": 0.02, "min_equity_ratio": 0.40},
+                    "params": {"discount_rate": 0.062, "g_cap": 0.022, "min_equity_ratio": 0.40},
                 }
             ),
         )

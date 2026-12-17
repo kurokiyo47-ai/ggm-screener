@@ -1022,6 +1022,17 @@ input[type="range"] { width: 100%; accent-color: var(--brand); cursor: pointer; 
   font-weight: 700;
 }
 
+.badge-notable {
+  display: inline-block;
+  background: var(--gold-soft);
+  color: #854d0e;
+  border: 1px solid #e4c565;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
 .badge-fail {
   display: inline-block;
   background: #f1f5f9;
@@ -1298,6 +1309,7 @@ input[type="range"] { width: 100%; accent-color: var(--brand); cursor: pointer; 
 .load-more-wrap { padding: 12px; text-align: center; border-top: 1px solid var(--border); }
 .empty-state { padding: 36px 20px; text-align: center; color: var(--text-muted); font-size: 14px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .empty-state p { margin: 0; max-width: 440px; }
+.empty-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
 
 /* Detail Drawer */
 .drawer-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.5); backdrop-filter: blur(2px); z-index: 60; }

@@ -69,17 +69,17 @@ def detect_china_risk(code: str, sector: str) -> Tuple[bool, Optional[str]]:
 class ScreeningParams:
     """User-configurable parameters for Gordon Growth + Operating Profit + Financial Health screening."""
 
-    # Gordon Growth Model (DDM)
-    discount_rate: float = 0.085  # r (e.g., 8.5% conservative baseline)
-    g_cap: float = 0.02  # Upper cap for historical dividend trend g (e.g., 2.0%)
+    # Gordon Growth Model (DDM) — realistic Japanese high-dividend baseline (r - g = 4.0%)
+    discount_rate: float = 0.062  # r = 6.2%
+    g_cap: float = 0.022  # Upper cap for historical dividend trend g = 2.2%
     g_years: int = 5  # Historical lookback window in years (3, 4, or 5)
     min_spread: float = 0.005  # Minimum r - g spread (0.5%) to avoid divergence
-    min_margin_of_safety: float = 0.15  # Minimum (P* - P) / P* (e.g., 15%)
+    min_margin_of_safety: float = 0.05  # Minimum (P* - P) / P* = 5.0%
     exclude_dividend_cut: bool = False  # Exclude stocks with negative latest YoY dividend change
     clamp_negative_g_zero: bool = False  # Optional: floor negative g at 0% instead of using negative g
 
     # Operating Profit Quality
-    min_operating_margin: float = 0.10  # Minimum operating margin (e.g., 10%)
+    min_operating_margin: float = 0.07  # Minimum operating margin = 7.0%
     min_operating_income_oku: float = 100.0  # Minimum latest operating income in 億円 (100M JPY)
     min_profitable_years: int = 3  # Minimum consecutive profitable fiscal years
     require_op_growth: bool = False  # Require positive latest YoY operating income growth
@@ -94,12 +94,12 @@ class ScreeningParams:
     min_positive_ocf_years: int = 3  # Minimum consecutive positive Operating CF years
     require_ocf_ge_op: bool = False  # Optional: require Operating CF >= Operating Income
 
-    # Top-Bar Filters: Domestic Focus, 5Y Non-Cut, Dividend-Cut Risk, Liquidity, & Low Volatility
-    exclude_china_risk: bool = False  # 内需中心のみ表示（中国関連注意を除外）
-    require_5y_non_cut: bool = False  # 過去5年減配なしのみ表示
+    # Top-Bar Filters: High-Payout & Micro-Cap ON by default; 5Y Non-Cut, Low-Vol 22%, China Risk OFF by default
+    exclude_china_risk: bool = False  # 内需中心のみ表示（初期OFF）
+    require_5y_non_cut: bool = False  # 過去5年減配なしのみ表示（初期OFF）
     exclude_high_payout_70: bool = True  # 減配リスク除外（配当性向70%以上を除外、初期ON）
-    exclude_small_cap_100: bool = True  # 超小型・低流動性株を除外（時価総額100億円未満を除外、初期ON）
-    require_low_volatility_22: bool = True  # 値動き安定のみ（年率標準偏差22%以下、初期ON）
+    exclude_small_cap_100: bool = True  # 超小型株除外（時価総額100億円未満を除外、初期ON）
+    require_low_volatility_22: bool = False  # 値動き安定のみ（標準偏差22%以下、初期OFF）
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ScreeningParams":
@@ -126,14 +126,14 @@ class ScreeningParams:
             return bool(val) if val is not None else default
 
         return cls(
-            discount_rate=max(0.01, min(0.30, _f("discount_rate", 0.085))),
-            g_cap=max(0.0, min(0.15, _f("g_cap", 0.02))),
+            discount_rate=max(0.01, min(0.30, _f("discount_rate", 0.062))),
+            g_cap=max(0.0, min(0.15, _f("g_cap", 0.022))),
             g_years=max(2, min(10, _i("g_years", 5))),
             min_spread=max(0.0025, min(0.05, _f("min_spread", 0.005))),
-            min_margin_of_safety=max(-1.0, min(0.95, _f("min_margin_of_safety", 0.15))),
+            min_margin_of_safety=max(-1.0, min(0.95, _f("min_margin_of_safety", 0.05))),
             exclude_dividend_cut=_b("exclude_dividend_cut", False),
             clamp_negative_g_zero=_b("clamp_negative_g_zero", False),
-            min_operating_margin=max(0.0, min(0.80, _f("min_operating_margin", 0.10))),
+            min_operating_margin=max(0.0, min(0.80, _f("min_operating_margin", 0.07))),
             min_operating_income_oku=max(0.0, _f("min_operating_income_oku", 100.0)),
             min_profitable_years=max(1, min(5, _i("min_profitable_years", 3))),
             require_op_growth=_b("require_op_growth", False),
@@ -149,7 +149,7 @@ class ScreeningParams:
             require_5y_non_cut=_b("require_5y_non_cut", False),
             exclude_high_payout_70=_b("exclude_high_payout_70", True),
             exclude_small_cap_100=_b("exclude_small_cap_100", True),
-            require_low_volatility_22=_b("require_low_volatility_22", True),
+            require_low_volatility_22=_b("require_low_volatility_22", False),
         )
 
 
@@ -827,6 +827,17 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
         min_spread=params.min_spread,
     )
 
+    # Notable / Near-Pass ("準合格・注目株"): passing OR high composite score with solid fundamentals
+    is_notable = bool(
+        passes_all
+        or (
+            score >= 52.0
+            and len(other_fails) == 0
+            and (d0_raw is not None and d0_raw > 0)
+            and (op_oku is not None and op_oku > 0)
+        )
+    )
+
     return {
         "code": code,
         "short_code": code.replace(".T", ""),
@@ -922,6 +933,7 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
         "passes_op": passes_op,
         "passes_health": passes_health,
         "passes_all": passes_all,
+        "is_notable": is_notable,
         "fail_reasons": fail_reasons,
         "score": round(score, 1),
     }
@@ -948,6 +960,7 @@ def screen_stocks(
     evaluated.sort(key=_stability_adjusted_rank, reverse=True)
 
     passed = [x for x in evaluated if x["passes_all"]]
+    notable = [x for x in evaluated if x["is_notable"]]
     val_only = [x for x in evaluated if x["passes_valuation"] and not x["passes_all"]]
     op_only = [x for x in evaluated if x["passes_op"] and x["passes_health"] and not x["passes_valuation"]]
 
@@ -955,10 +968,11 @@ def screen_stocks(
         vals = [x[key] for x in items if x.get(key) is not None]
         return round(sum(vals) / len(vals), 4) if vals else None
 
-    target_for_avg = passed if passed else evaluated
+    target_for_avg = passed if passed else (notable if notable else evaluated)
     summary = {
         "total_count": len(evaluated),
         "passed_count": len(passed),
+        "notable_count": len(notable),
         "valuation_only_count": len(val_only),
         "op_only_count": len(op_only),
         "avg_margin_of_safety": _avg(target_for_avg, "margin_of_safety"),
