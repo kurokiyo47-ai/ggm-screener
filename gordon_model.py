@@ -69,9 +69,10 @@ def detect_china_risk(code: str, sector: str) -> Tuple[bool, Optional[str]]:
 class ScreeningParams:
     """User-configurable parameters for Gordon Growth + Operating Profit + Financial Health screening."""
 
-    # Gordon Growth Model (DDM) — realistic Japanese high-dividend baseline (r - g = 4.0%)
-    discount_rate: float = 0.062  # r = 6.2%
-    g_cap: float = 0.022  # Upper cap for historical dividend trend g = 2.2%
+    # Gordon Growth Model (DDM) — evaluates 3%+ dividend-growth blue chips as well as high-yield stocks
+    discount_rate: float = 0.052  # r = 5.2%
+    g_cap: float = 0.02  # Base upper cap for historical dividend trend g = 2.0%
+    g_cap_bonus: float = 0.028  # Bonus upper cap = 2.8% for 5Y+ non-cut or upward dividend-growth stocks
     g_years: int = 5  # Historical lookback window in years (3, 4, or 5)
     min_spread: float = 0.005  # Minimum r - g spread (0.5%) to avoid divergence
     min_margin_of_safety: float = 0.05  # Minimum (P* - P) / P* = 5.0%
@@ -85,8 +86,8 @@ class ScreeningParams:
     require_op_growth: bool = False  # Require positive latest YoY operating income growth
     include_financials: bool = True  # Include banks/insurers (using pretax income fallback)
 
-    # Financial Health & Cash Flow (Equity Ratio is MUST by default)
-    min_equity_ratio: float = 0.40  # Minimum equity ratio (自己資本比率, default 40%)
+    # Financial Health & Cash Flow (Equity Ratio >= 35% + Positive Operating CF focus)
+    min_equity_ratio: float = 0.35  # Minimum equity ratio (自己資本比率, default 35.0% for global M&A blue chips)
     exempt_financials_equity: bool = False  # Optional: exempt banks/insurers from equity ratio rule
     enable_payout_limit: bool = True  # Enforce upper cap on payout ratio
     max_payout_ratio: float = 0.65  # Maximum payout ratio (配当性向, default 65%)
@@ -126,8 +127,9 @@ class ScreeningParams:
             return bool(val) if val is not None else default
 
         return cls(
-            discount_rate=max(0.01, min(0.30, _f("discount_rate", 0.062))),
-            g_cap=max(0.0, min(0.15, _f("g_cap", 0.022))),
+            discount_rate=max(0.01, min(0.30, _f("discount_rate", 0.052))),
+            g_cap=max(0.0, min(0.15, _f("g_cap", 0.02))),
+            g_cap_bonus=max(0.0, min(0.15, _f("g_cap_bonus", 0.028))),
             g_years=max(2, min(10, _i("g_years", 5))),
             min_spread=max(0.0025, min(0.05, _f("min_spread", 0.005))),
             min_margin_of_safety=max(-1.0, min(0.95, _f("min_margin_of_safety", 0.05))),
@@ -138,7 +140,7 @@ class ScreeningParams:
             min_profitable_years=max(1, min(5, _i("min_profitable_years", 3))),
             require_op_growth=_b("require_op_growth", False),
             include_financials=_b("include_financials", True),
-            min_equity_ratio=max(0.0, min(0.95, _f("min_equity_ratio", 0.40))),
+            min_equity_ratio=max(0.0, min(0.95, _f("min_equity_ratio", 0.35))),
             exempt_financials_equity=_b("exempt_financials_equity", False),
             enable_payout_limit=_b("enable_payout_limit", True),
             max_payout_ratio=max(0.10, min(2.00, _f("max_payout_ratio", 0.65))),
@@ -585,27 +587,47 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
             d0_for_ggm = capped_base
             d0_stabilized = True
 
-    # Historical smoothed dividend trend g with upper cap
+    # Historical smoothed dividend trend g with growth-bonus upper cap
+    # Stocks with 5Y+ non-cut OR steady upward dividend growth (3Y+ non-cut & trend >= +2%/yr) earn the 2.8% bonus cap
     g_raw = div_metrics["g_raw"]
     g_used: Optional[float] = None
     g_capped = False
     g_cap_reason: Optional[str] = None
+    g_growth_bonus_applied = False
+
+    qualifies_growth_bonus = bool(
+        div_metrics["no_cut_5y"]
+        or (
+            not div_metrics["dividend_cut"]
+            and div_metrics["consecutive_non_cut_years"] >= 3
+            and g_raw is not None
+            and g_raw >= 0.02
+        )
+    )
+    effective_g_cap = max(params.g_cap, params.g_cap_bonus) if qualifies_growth_bonus else params.g_cap
 
     if g_raw is not None:
         g_candidate = g_raw
         if params.clamp_negative_g_zero and g_candidate < 0:
             g_candidate = 0.0
             g_cap_reason = "マイナス成長を0%補正"
-        max_allowed_g = min(params.g_cap, params.discount_rate - params.min_spread)
+        max_allowed_g = min(effective_g_cap, params.discount_rate - params.min_spread)
         if g_candidate > max_allowed_g:
             g_used = max_allowed_g
             g_capped = True
-            if params.g_cap <= params.discount_rate - params.min_spread:
-                g_cap_reason = f"上限キャップ({params.g_cap * 100:.1f}%)適用"
+            if effective_g_cap <= params.discount_rate - params.min_spread:
+                if qualifies_growth_bonus and effective_g_cap > params.g_cap:
+                    g_growth_bonus_applied = True
+                    g_cap_reason = f"連続増配ボーナス上限({effective_g_cap * 100:.1f}%)適用"
+                else:
+                    g_cap_reason = f"上限キャップ({effective_g_cap * 100:.1f}%)適用"
             else:
                 g_cap_reason = f"r-g下限({params.min_spread * 100:.1f}%)適用"
         else:
             g_used = g_candidate
+            if qualifies_growth_bonus and g_used > params.g_cap:
+                g_growth_bonus_applied = True
+                g_cap_reason = f"連続増配ボーナス枠({effective_g_cap * 100:.1f}%)内"
 
     # Gordon Growth Model valuation using stabilized D0 and smoothed 5Y trend g
     intrinsic_price: Optional[float] = None
@@ -869,6 +891,7 @@ def evaluate_stock(stock: Dict[str, Any], params: ScreeningParams) -> Dict[str, 
         "g_raw": round(g_raw, 4) if g_raw is not None else None,
         "g_used": round(g_used, 4) if g_used is not None else None,
         "g_capped": g_capped,
+        "g_growth_bonus_applied": g_growth_bonus_applied,
         "g_cap_reason": g_cap_reason,
         "cagr_span_years": div_metrics["cagr_span_years"],
         "cagr_start_year": div_metrics["cagr_start_year"],

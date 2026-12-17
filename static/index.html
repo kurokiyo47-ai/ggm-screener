@@ -220,25 +220,25 @@
 
           <div class="formula-box">
             <div class="formula-math">P* = D<sub>0</sub> × (1 + g) / (r − g)</div>
-            <div class="formula-note" id="formulaSummary">r = 6.20%, g上限 = 2.20%（分母4.0%・5年トレンドならし）</div>
+            <div class="formula-note" id="formulaSummary">r = 5.20%, 通常g上限 = 2.00%（連続増配ボーナス 2.80%）</div>
           </div>
 
           <div class="slider-group">
             <div class="slider-header">
               <label for="discountRate">要求収益率 (割引率 r)</label>
-              <span class="slider-val" id="discountRateVal">6.20%</span>
+              <span class="slider-val" id="discountRateVal">5.20%</span>
             </div>
-            <input type="range" id="discountRate" min="4.0" max="12.0" step="0.1" value="6.2" />
-            <div class="slider-ticks"><span>4.0%</span><span>6.2% 標準</span><span>12.0%</span></div>
+            <input type="range" id="discountRate" min="4.0" max="12.0" step="0.1" value="5.2" />
+            <div class="slider-ticks"><span>4.0%</span><span>5.2% 標準</span><span>12.0%</span></div>
           </div>
 
           <div class="slider-group">
             <div class="slider-header">
-              <label for="gCap">配当成長率 g 上限キャップ</label>
-              <span class="slider-val" id="gCapVal">2.20%</span>
+              <label for="gCap">配当成長率 g 通常上限（5年非減配・増配基調は2.8%まで優遇）</label>
+              <span class="slider-val" id="gCapVal">2.00%</span>
             </div>
-            <input type="range" id="gCap" min="0.0" max="6.0" step="0.1" value="2.2" />
-            <div class="slider-ticks"><span>0% 保守的</span><span>2.2% 標準</span><span>6.0% 強気</span></div>
+            <input type="range" id="gCap" min="0.0" max="6.0" step="0.1" value="2.0" />
+            <div class="slider-ticks"><span>0% 保守的</span><span>2.0% 通常(優遇2.8%)</span><span>6.0% 強気</span></div>
           </div>
 
           <div class="form-group">
@@ -319,11 +319,11 @@
 
           <div class="slider-group">
             <div class="slider-header">
-              <label for="minEquityRatio">最低自己資本比率（必須）</label>
-              <span class="slider-val" id="minEquityRatioVal">40%</span>
+              <label for="minEquityRatio">最低自己資本比率（必須・営業CFプラス重視）</label>
+              <span class="slider-val" id="minEquityRatioVal">35%</span>
             </div>
-            <input type="range" id="minEquityRatio" min="0" max="80" step="5" value="40" />
-            <div class="slider-ticks"><span>0%</span><span>40% 安全基準</span><span>80% 超財務優良</span></div>
+            <input type="range" id="minEquityRatio" min="0" max="80" step="5" value="35" />
+            <div class="slider-ticks"><span>0%</span><span>35% 標準</span><span>80% 超財務優良</span></div>
           </div>
 
           <label class="checkbox-row">
@@ -543,6 +543,21 @@
             </select>
             <input type="text" id="searchInput" class="text-input search-input" placeholder="コード・銘柄名・業種で検索..." />
           </div>
+        </div>
+
+        <!-- Direct Ticker Add Bar inside Favorites Tab -->
+        <div id="favDirectAddPanel" class="fav-direct-panel hidden">
+          <form id="favDirectForm" class="fav-direct-form">
+            <input
+              type="text"
+              id="favDirectInput"
+              class="text-input fav-direct-input"
+              placeholder="証券コードを直接追加（例: 2502, 7203）"
+              autocomplete="off"
+            />
+            <button type="submit" id="btnFavDirectAdd" class="btn btn-primary btn-small">★ 追加＆データ取得</button>
+          </form>
+          <p class="help-text">スクリーニング条件に関係なく、監視したい銘柄の4桁コードを入力して即座にデータ取得＆この端末のお気に入りへ永続保存できます。</p>
         </div>
 
         <!-- Skeleton Loading Screen -->

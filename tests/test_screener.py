@@ -92,10 +92,12 @@ class TestGordonModelLogic(unittest.TestCase):
         params = ScreeningParams()
         res = evaluate_stock(stock, params)
         self.assertTrue(res["g_capped"])
-        self.assertAlmostEqual(res["g_used"], 0.022, places=4)
-        expected_p = 100.0 * 1.022 / (0.062 - 0.022)
+        # 5-year consecutive non-cut qualifies for the 2.8% dividend-growth bonus cap
+        self.assertTrue(res["g_growth_bonus_applied"])
+        self.assertAlmostEqual(res["g_used"], 0.028, places=4)
+        expected_p = 100.0 * 1.028 / (0.052 - 0.028)
         self.assertAlmostEqual(res["intrinsic_price"], expected_p, places=0)
-        self.assertAlmostEqual(res["implied_g"], (0.062 * 1200.0 - 100.0) / 1300.0, places=4)
+        self.assertAlmostEqual(res["implied_g"], (0.052 * 1200.0 - 100.0) / 1300.0, places=4)
         self.assertAlmostEqual(res["equity_ratio"], 1250.0 / 2100.0, places=4)
         self.assertAlmostEqual(res["ocf_to_op_ratio"], 220.0 / 200.0, places=2)
         self.assertEqual(res["consecutive_non_cut_years"], 5)
@@ -107,6 +109,48 @@ class TestGordonModelLogic(unittest.TestCase):
         self.assertTrue(res["passes_op"])
         self.assertTrue(res["passes_health"])
         self.assertTrue(res["passes_all"])
+
+    def test_asahi_style_3pct_dividend_growth_and_35pct_equity(self) -> None:
+        # 3.0% yield (48 JPY on 1600 JPY price), 5Y non-cut dividend growth, 36% equity ratio (M&A blue chip)
+        asahi = _healthy_stock(
+            code="2502.T",
+            name="アサヒグループホールディングス",
+            sector="食料品",
+            current_price=1600.0,
+            dividend_rate=48.0,
+            annual_dividends=[
+                {"year": 2020, "amount": 35.0},
+                {"year": 2021, "amount": 37.0},
+                {"year": 2022, "amount": 39.0},
+                {"year": 2023, "amount": 43.0},
+                {"year": 2024, "amount": 48.0},
+            ],
+            balance_history=[
+                {"year": "2024", "stockholders_equity": 18000e8, "total_assets": 50000e8},  # 36.0% >= 35%
+            ],
+        )
+        res = evaluate_stock(asahi, ScreeningParams())
+        self.assertTrue(res["g_growth_bonus_applied"])
+        self.assertAlmostEqual(res["g_used"], 0.028, places=4)
+        # P* = 48 * 1.028 / (0.052 - 0.028) = 2056.0 -> clearly undervalued vs 1600
+        self.assertAlmostEqual(res["intrinsic_price"], 2056.0, places=0)
+        self.assertTrue(res["passes_health"])
+        self.assertTrue(res["passes_all"])
+
+        # Stock with recent dividend cut does NOT get 2.8% bonus (capped at normal 2.0%)
+        cut_div = _healthy_stock(
+            annual_dividends=[
+                {"year": 2020, "amount": 40.0},
+                {"year": 2021, "amount": 50.0},
+                {"year": 2022, "amount": 60.0},
+                {"year": 2023, "amount": 80.0},
+                {"year": 2024, "amount": 75.0},  # cut
+            ],
+            dividend_rate=75.0,
+        )
+        res_cut = evaluate_stock(cut_div, ScreeningParams())
+        self.assertFalse(res_cut["g_growth_bonus_applied"])
+        self.assertLessEqual(res_cut["g_used"], 0.02)
 
     def test_single_year_dividend_spike_stabilizes_intrinsic_price(self) -> None:
         # Commemorative dividend jumps from 60 -> 120 (+100%) in the final year
@@ -126,7 +170,7 @@ class TestGordonModelLogic(unittest.TestCase):
         self.assertTrue(res["d0_stabilized"])
         # D0 for GGM should be stabilized at 60 * 1.15 = 69.0 instead of raw 120.0
         self.assertAlmostEqual(res["d0_effective"], 69.0, places=1)
-        naive_price = 120.0 * 1.022 / (0.062 - 0.022)
+        naive_price = 120.0 * 1.028 / (0.052 - 0.028)
         self.assertLess(res["intrinsic_price"], naive_price * 0.65)
         self.assertFalse(res["china_risk"])
 
@@ -258,7 +302,7 @@ class TestWebAPI(AsyncHTTPTestCase):
         # Seed one real-schema stock into temp SQLite cache
         rec = _healthy_stock(
             code="7203.T",
-            schema_version=2,
+            schema_version=3,
             data_source="yahoo_finance",
             fetched_ts=time.time(),
             fetched_at="2026-12-16 02:00",
@@ -303,6 +347,7 @@ class TestWebAPI(AsyncHTTPTestCase):
         self.assertIn("excludeHighPayout70", html)
         self.assertIn("excludeSmallCap100", html)
         self.assertIn("tabFavorites", html)
+        self.assertIn("favDirectAddPanel", html)
         self.assertIn("tabNotable", html)
         self.assertIn("annual_volatility:asc", html)
 
@@ -433,6 +478,26 @@ class TestWebAPI(AsyncHTTPTestCase):
         )
         self.assertEqual(bad_resp.code, 401)
         self.assertFalse(json.loads(bad_resp.body.decode("utf-8"))["ok"])
+
+    def test_direct_favorite_fetch_now_endpoint(self) -> None:
+        # Cached 7203.T should return immediately without network call
+        resp = self.fetch(
+            "/api/stock/fetch-now",
+            method="POST",
+            body=json.dumps({"tickers": "7203"}),
+        )
+        self.assertEqual(resp.code, 200)
+        data = json.loads(resp.body.decode("utf-8"))
+        self.assertTrue(data["ok"])
+        self.assertEqual(len(data["stocks"]), 1)
+        self.assertEqual(data["stocks"][0]["short_code"], "7203")
+
+        bad = self.fetch(
+            "/api/stock/fetch-now",
+            method="POST",
+            body=json.dumps({"tickers": "INVALID"}),
+        )
+        self.assertEqual(bad.code, 400)
 
 
 class TestJPXAndSQLiteCache(unittest.TestCase):

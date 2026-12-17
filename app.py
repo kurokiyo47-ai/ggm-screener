@@ -17,8 +17,15 @@ import tornado.ioloop
 import tornado.web
 
 from advisor import GEMINI_MODEL, generate_chat_reply
-from fetcher import DEFAULT_CACHE_TTL_DAYS, JPX_UNIVERSE_IDS, FetchJobManager, StorageManager
-from gordon_model import ScreeningParams, screen_stocks
+from fetcher import (
+    DEFAULT_CACHE_TTL_DAYS,
+    JPX_UNIVERSE_IDS,
+    SCHEMA_VERSION,
+    FetchJobManager,
+    StorageManager,
+    fetch_single_ticker_yfinance,
+)
+from gordon_model import ScreeningParams, evaluate_stock, screen_stocks
 from presets import PRESET_BY_CODE, PRESET_GROUPS, PRESET_STOCKS, get_preset_codes, normalize_jp_ticker
 
 BASE_DIR = Path(__file__).parent
@@ -407,6 +414,85 @@ class FetchStopHandler(BaseAPIHandler):
         self.write_json(status)
 
 
+class StockFetchNowHandler(BaseAPIHandler):
+    """Synchronously fetch (or load from fresh cache) 1..5 user-specified TSE codes for direct favorites addition."""
+
+    def post(self) -> None:
+        body = self.parse_json_body()
+        raw_input = body.get("codes") or body.get("tickers") or ""
+        force_refresh = bool(body.get("force_refresh", False))
+        params = ScreeningParams.from_dict(body.get("params") or {})
+
+        tokens: List[str] = []
+        if isinstance(raw_input, list):
+            tokens = [str(x).strip() for x in raw_input if str(x).strip()]
+        else:
+            cleaned = str(raw_input).replace("、", ",").replace(";", ",").replace("\n", ",")
+            for part in cleaned.split(","):
+                for sub in part.strip().split():
+                    if sub:
+                        tokens.append(sub)
+
+        valid_codes: List[str] = []
+        invalid: List[str] = []
+        seen = set()
+        for t in tokens:
+            norm = normalize_jp_ticker(t)
+            if not norm:
+                invalid.append(t)
+            elif norm not in seen:
+                seen.add(norm)
+                valid_codes.append(norm)
+
+        if not valid_codes:
+            self.write_json({"ok": False, "error": "有効な4桁の証券コードを入力してください（例: 2502）", "invalid": invalid}, status=400)
+            return
+
+        # Keep direct fetch snappy (max 5 codes per call)
+        valid_codes = valid_codes[:5]
+        fresh_set = set() if force_refresh else self.storage.get_fresh_codes(valid_codes, ttl_days=DEFAULT_CACHE_TTL_DAYS)
+        stocks_out: List[Dict[str, Any]] = []
+        errors: List[Dict[str, str]] = []
+
+        for code in valid_codes:
+            rec: Optional[Dict[str, Any]] = None
+            if code in fresh_set:
+                rec = self.storage.get_cached(code)
+            if rec is None or rec.get("schema_version", 1) < SCHEMA_VERSION:
+                try:
+                    jpx_meta = self.storage.jpx.get_stock_info(code)
+                    fetched = fetch_single_ticker_yfinance(code, jpx_meta=jpx_meta)
+                    if (
+                        fetched.get("current_price") is None
+                        and not fetched.get("annual_dividends")
+                        and not fetched.get("financial_history")
+                    ):
+                        errors.append({"code": code, "error": "Yahoo Financeで該当データが見つかりませんでした"})
+                        continue
+                    self.storage.set_cached(code, fetched)
+                    rec = fetched
+                except Exception as exc:
+                    errors.append({"code": code, "error": str(exc)})
+                    continue
+            if rec is not None:
+                jpx_meta = self.storage.jpx.get_stock_info(code)
+                if jpx_meta:
+                    rec = dict(rec)
+                    rec["name"] = jpx_meta.get("name") or rec.get("name")
+                    rec["sector"] = jpx_meta.get("sector") or rec.get("sector")
+                stocks_out.append(evaluate_stock(rec, params))
+
+        self.write_json(
+            {
+                "ok": len(stocks_out) > 0,
+                "stocks": stocks_out,
+                "invalid": invalid,
+                "errors": errors,
+                "cache": self.storage.cache_stats(),
+            }
+        )
+
+
 class ChatAdvisorHandler(BaseAPIHandler):
     """Investment consultation chat endpoint (local SQLite analyzer + optional Gemini 2.5 Flash)."""
 
@@ -593,6 +679,9 @@ def make_app(storage: Optional[StorageManager] = None, auto_sync_jpx: bool = Fal
     class _ChatAdvisor(ChatAdvisorHandler):
         pass
 
+    class _StockFetchNow(StockFetchNowHandler):
+        pass
+
     class _ExportCSV(ExportCSVHandler):
         pass
 
@@ -607,6 +696,7 @@ def make_app(storage: Optional[StorageManager] = None, auto_sync_jpx: bool = Fal
         _MorningScan,
         _FetchStatus,
         _FetchStop,
+        _StockFetchNow,
         _ChatAdvisor,
         _ExportCSV,
     ):
@@ -626,6 +716,7 @@ def make_app(storage: Optional[StorageManager] = None, auto_sync_jpx: bool = Fal
             (r"/api/watchlist", _Watchlist),
             (r"/api/screen", _Screen),
             (r"/api/fetch", _FetchStart),
+            (r"/api/stock/fetch-now", _StockFetchNow),
             (r"/api/morning-scan", _MorningScan),
             (r"/api/fetch/status/([a-zA-Z0-9]+)", _FetchStatus),
             (r"/api/fetch/stop/([a-zA-Z0-9]+)", _FetchStop),

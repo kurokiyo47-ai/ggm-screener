@@ -180,8 +180,9 @@ function bindPasscodeEvents() {
 const QUICK_PRESETS = {
   default: {
     label: "デフォルト",
-    discount_rate: 0.062,
-    g_cap: 0.022,
+    discount_rate: 0.052,
+    g_cap: 0.02,
+    g_cap_bonus: 0.028,
     g_years: 5,
     min_margin_of_safety: 0.05,
     exclude_dividend_cut: false,
@@ -191,7 +192,7 @@ const QUICK_PRESETS = {
     min_profitable_years: 3,
     require_op_growth: false,
     include_financials: true,
-    min_equity_ratio: 0.40,
+    min_equity_ratio: 0.35,
     exempt_financials_equity: false,
     enable_payout_limit: true,
     max_payout_ratio: 0.65,
@@ -201,8 +202,9 @@ const QUICK_PRESETS = {
   },
   ironclad: {
     label: "鉄壁高配当",
-    discount_rate: 0.062,
-    g_cap: 0.022,
+    discount_rate: 0.052,
+    g_cap: 0.02,
+    g_cap_bonus: 0.028,
     g_years: 5,
     min_margin_of_safety: 0.05,
     exclude_dividend_cut: true,
@@ -212,7 +214,7 @@ const QUICK_PRESETS = {
     min_profitable_years: 3,
     require_op_growth: false,
     include_financials: true,
-    min_equity_ratio: 0.50,
+    min_equity_ratio: 0.45,
     exempt_financials_equity: false,
     enable_payout_limit: true,
     max_payout_ratio: 0.55,
@@ -222,8 +224,9 @@ const QUICK_PRESETS = {
   },
   cashflow: {
     label: "キャッシュ創出力重視",
-    discount_rate: 0.062,
-    g_cap: 0.022,
+    discount_rate: 0.052,
+    g_cap: 0.02,
+    g_cap_bonus: 0.028,
     g_years: 5,
     min_margin_of_safety: 0.05,
     exclude_dividend_cut: false,
@@ -233,7 +236,7 @@ const QUICK_PRESETS = {
     min_profitable_years: 3,
     require_op_growth: false,
     include_financials: true,
-    min_equity_ratio: 0.40,
+    min_equity_ratio: 0.35,
     exempt_financials_equity: false,
     enable_payout_limit: true,
     max_payout_ratio: 0.60,
@@ -456,6 +459,7 @@ function readParamsFromUI() {
   return {
     discount_rate: parseFloat(el("discountRate").value) / 100,
     g_cap: parseFloat(el("gCap").value) / 100,
+    g_cap_bonus: Math.max(0.028, parseFloat(el("gCap").value) / 100),
     g_years: parseInt(el("gYears").value, 10),
     min_margin_of_safety: parseFloat(el("minMos").value) / 100,
     exclude_dividend_cut: el("excludeDividendCut").checked,
@@ -533,8 +537,8 @@ function updateSliderLabels() {
   el("minOpIncomeVal").textContent = `${minOpIncome.toLocaleString("ja-JP")}億円`;
   el("minEquityRatioVal").textContent = `${minEq.toFixed(0)}%`;
   el("maxPayoutRatioVal").textContent = `${maxPayout.toFixed(0)}%`;
-  const spread = Math.max(0, r - gCap).toFixed(1);
-  el("formulaSummary").textContent = `r = ${r.toFixed(2)}%, g上限 = ${gCap.toFixed(2)}%（分母 ${spread}%・5年トレンドならし）`;
+  const bonusCap = Math.max(2.8, gCap).toFixed(2);
+  el("formulaSummary").textContent = `r = ${r.toFixed(2)}%, 通常g上限 = ${gCap.toFixed(2)}%（連続増配ボーナス ${bonusCap}%）`;
 
   el("payoutSliderGroup").style.opacity = el("enablePayoutLimit").checked ? "1" : "0.45";
   el("ocfYearsGroup").style.opacity = el("requirePositiveOcf").checked ? "1" : "0.45";
@@ -691,6 +695,12 @@ function bindEvents() {
 
   el("btnDrawerFav").addEventListener("click", () => {
     if (state.drawerStock) toggleFavorite(state.drawerStock);
+  });
+
+  // Direct ticker code add inside Favorites tab
+  el("favDirectForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await addFavoriteDirectlyByCode();
   });
 
   // Quick condition preset pills
@@ -856,6 +866,57 @@ function renderWatchlistChips() {
     delBtn.addEventListener("click", () => removeWatchlist(item.code));
     chip.appendChild(delBtn);
     container.appendChild(chip);
+  }
+}
+
+async function addFavoriteDirectlyByCode() {
+  const input = el("favDirectInput");
+  const btn = el("btnFavDirectAdd");
+  const raw = input.value.trim();
+  if (!raw) return;
+
+  btn.disabled = true;
+  const origTxt = btn.textContent;
+  btn.textContent = "取得中...";
+  try {
+    const res = await fetch("/api/stock/fetch-now", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tickers: raw,
+        params: readParamsFromUI(),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || (!data.stocks || !data.stocks.length)) {
+      const errDetail =
+        data.error ||
+        (data.errors && data.errors.length ? data.errors.map((e) => `${e.code}: ${e.error}`).join(" / ") : "取得に失敗しました");
+      showToast(errDetail);
+      return;
+    }
+
+    const addedNames = [];
+    for (const st of data.stocks) {
+      state.favorites[st.code] = { ...st, fav_saved_at: new Date().toISOString() };
+      addedNames.push(`${st.short_code} ${st.name}`);
+      // Also merge into current in-memory results if not present
+      const idx = state.results.findIndex((r) => r.code === st.code);
+      if (idx >= 0) state.results[idx] = st;
+      else state.results.push(st);
+    }
+    saveFavorites();
+    input.value = "";
+    renderResults();
+    showToast(`★ お気に入りに追加・取得しました: ${addedNames.join(", ")}`);
+    if (data.errors && data.errors.length) {
+      showToast(`一部取得失敗: ${data.errors.map((e) => e.code).join(", ")}`);
+    }
+  } catch (err) {
+    showToast(`通信エラー: ${err}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origTxt;
   }
 }
 
@@ -1382,6 +1443,11 @@ function renderResults() {
     }
   });
 
+  const favPanel = el("favDirectAddPanel");
+  if (favPanel) {
+    favPanel.classList.toggle("hidden", state.filterTab !== "favorites");
+  }
+
   tbody.innerHTML = "";
   cards.innerHTML = "";
 
@@ -1438,7 +1504,11 @@ function renderResults() {
           : "";
     const ocfCls = r.ocf_oku !== null && r.ocf_oku > 0 ? "val-pos" : r.ocf_oku !== null ? "val-neg" : "";
 
-    const gCapHtml = r.g_capped ? `<span class="cap-tag" title="${escapeHtml(r.g_cap_reason || "")}">上限</span>` : "";
+    const gCapHtml = r.g_growth_bonus_applied
+      ? `<span class="bonus-tag" title="${escapeHtml(r.g_cap_reason || "")}">増配優遇</span>`
+      : r.g_capped
+        ? `<span class="cap-tag" title="${escapeHtml(r.g_cap_reason || "")}">上限</span>`
+        : "";
     const gRawSub = r.g_raw !== null ? `<span class="sub-tag">トレンド ${fmtPct(r.g_raw, 1)}</span>` : "";
     const opMetricSub =
       r.op_metric_label !== "営業利益"

@@ -1190,6 +1190,36 @@ input[type="range"] { width: 100%; accent-color: var(--brand); cursor: pointer; 
   background: var(--brand-soft);
 }
 
+/* Direct Ticker Add Panel inside Favorites Tab */
+.fav-direct-panel {
+  padding: 12px 14px;
+  background: var(--gold-soft);
+  border-bottom: 1px solid #f0d788;
+}
+
+.fav-direct-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.fav-direct-input {
+  flex: 1;
+  background: #ffffff;
+}
+
+.bonus-tag {
+  display: inline-block;
+  font-size: 9.5px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  border: 1px solid var(--brand-border);
+  border-radius: 4px;
+  padding: 0 4px;
+  margin-left: 3px;
+  font-weight: 700;
+}
+
 .fail-reason-text {
   display: block;
   font-size: 11px;
